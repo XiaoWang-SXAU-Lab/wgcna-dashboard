@@ -363,7 +363,9 @@ func TestSiteTFTargetsMinSitesAdmission(t *testing.T) {
 		"M2\tGA\t300\t310\t8.0\t3e-5\n" +
 		"M2\tGA\t400\t410\t7.5\t4e-5\n" +
 		"M1\tGB\t50\t60\t9.0\t1e-5\n" +
-		"M2\tGB\t55\t65\t8.0\t2e-5\n"
+		"M2\tGB\t55\t65\t8.0\t2e-5\n" +
+		"M1\tGC\t50\t60\t9.0\t1e-5\n" +
+		"M1\tGC\t51\t61\t8.0\t2e-5\n"
 	if err := os.WriteFile(path, []byte(sites), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -392,8 +394,8 @@ func TestSiteTFTargetsMinSitesAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if unfiltered.Total != 2 {
-		t.Fatalf("unfiltered total = %d, want 2", unfiltered.Total)
+	if unfiltered.Total != 3 {
+		t.Fatalf("unfiltered total = %d, want 3", unfiltered.Total)
 	}
 
 	filtered, err := js.siteTFTargets(TFTargetOptions{TFID: "TF1", Limit: 10, Policy: "all", MinSites: 2})
@@ -412,7 +414,7 @@ func TestSiteTFTargetsMinSitesAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Total != 2 {
+	if again.Total != 3 {
 		t.Fatalf("cached unfiltered total = %d, want 2", again.Total)
 	}
 }

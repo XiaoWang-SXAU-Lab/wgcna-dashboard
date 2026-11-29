@@ -122,3 +122,77 @@ func TestValidateSQLitePrior(t *testing.T) {
 		t.Fatal("truncated SQLite accepted as prior")
 	}
 }
+
+func TestModulePriorServerUniverseAndExpressionEvidence(t *testing.T) {
+	bin := os.Getenv("WGCNA_REGUTRACE")
+	if bin == "" {
+		t.Skip("set WGCNA_REGUTRACE for real module analysis")
+	}
+	t.Setenv("WGCNA_REGUTRACE", bin)
+	t.Setenv("PROJECT_MODULE_PRIOR_FIXTURE", "1")
+	worker, _ := os.Executable()
+	h, mux := projectHarness(t, worker, t.TempDir())
+	created := projectJSON(t, mux, "POST", "/api/projects", map[string]string{"parent": t.TempDir(), "name": "module candidate integration"}, 201)
+	id := created.State.ID
+	session := h.sessions[id]
+	projectUpload(t, mux, id, "expr", "gene\ts1\ts2\nTF1\t1\t2\nG1\t2\t3\nG2\t3\t4\nG3\t4\t5\n")
+	tsv := "tf_id\ttf_symbol\ttarget_id\ttarget_symbol\tevidence_type\tevidence_level\tmethod\tsource\tpmid\tcondition\tpromoter_start\tpromoter_end\tmotif_id\thit_start\thit_end\tstrand\tscore\tp_value\tnotes\n" +
+		"TF1\tTF1\tG1\tG1\tprediction_motif\tD\tPWM\t\t\t\t1\t1000\tM1\t10\t20\t+\t9\t1e-5\t\n" +
+		"TF2\tTF2\tG2\tG2\tprediction_motif\tD\tPWM\t\t\t\t1\t1000\tM2\t30\t40\t+\t8\t2e-5\t\n"
+	projectUpload(t, mux, id, "tf_target", tsv)
+	snap := session.p.Snapshot()
+	draft := map[string]json.RawMessage{"filter": json.RawMessage(`{}`), "soft_threshold": json.RawMessage(`{}`), "network": json.RawMessage(`{"power":6}`), "module_trait": json.RawMessage(`{}`)}
+	if _, err := session.p.Save(snap.Revision, draft, json.RawMessage(`{}`), snap.Question); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"filter", "soft_threshold", "network", "module_trait"} {
+		if err := session.p.Run(context.Background(), step, worker, t.TempDir(), 1); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+	}
+	query := func(module string) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(map[string]any{"module": module, "genes": []string{"ALIEN"}})
+		req := httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	out := query("blue")
+	if out.Code != 200 {
+		t.Fatalf("query %d %s", out.Code, out.Body.String())
+	}
+	var result modulePriorResponse
+	if err := json.Unmarshal(out.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.RequestedGeneCount != 3 || result.RequestedUniverseSize != 4 || !result.CorrelationAvailable {
+		t.Fatalf("wrong universe/expression %+v", result)
+	}
+	if result.EnrichmentAvailable {
+		t.Fatal("legacy prior claimed a scanned universe")
+	}
+	if len(result.Rows) != 2 {
+		t.Fatalf("rows %+v", result.Rows)
+	}
+	for _, row := range result.Rows {
+		if row.TFID == "TF1" && (!row.TFInNetwork || row.ModuleCorrelation == nil || *row.ModuleCorrelation != 0.8) {
+			t.Fatalf("TF1 %+v", row)
+		}
+		if row.TFID == "TF2" && (row.TFInNetwork || row.ModuleCorrelation != nil) {
+			t.Fatalf("TF2 %+v", row)
+		}
+	}
+	if query("absent").Code != 400 {
+		t.Fatal("unknown module accepted")
+	}
+	// Changing a network parameter must reject the saved network, not analyze it.
+	snap = session.p.Snapshot()
+	draft["network"] = json.RawMessage(`{"power":9}`)
+	if _, err := session.p.Save(snap.Revision, draft, json.RawMessage(`{}`), snap.Question); err != nil {
+		t.Fatal(err)
+	}
+	if query("blue").Code != 409 {
+		t.Fatal("stale network accepted")
+	}
+}

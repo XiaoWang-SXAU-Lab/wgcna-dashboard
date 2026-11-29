@@ -41,7 +41,9 @@ func TestManagerEndToEnd(t *testing.T) {
 	if job.Inputs.Motifs != "motifs.jaspar" {
 		t.Fatalf("inputs = %+v", job.Inputs)
 	}
-	if _, err := mgr.Start(job.ID, Params{PromoterLen: 100, Downstream: 100, PValue: 1e-3}, "run"); err != nil {
+	// This exact two-hit fixture was designed under a uniform null; keep its
+	// envelope explicit as the production default may be empirical.
+	if _, err := mgr.Start(job.ID, Params{PromoterLen: 100, Downstream: 100, PValue: 1e-3, BackgroundMode: "uniform"}, "run"); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(20 * time.Second)

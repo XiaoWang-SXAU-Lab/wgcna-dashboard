@@ -272,17 +272,17 @@ type TFTargetRow struct {
 	SiteCount         int      `json:"site_count"`
 	// MaxMotifSites is the largest number of distinct sites that any single one
 	// of the supporting motifs contributes to this promoter.
-	MaxMotifSites     int      `json:"max_motif_sites"`
-	MotifIDs          []string `json:"motif_ids"`
-	MotifNames        []string `json:"motif_names,omitempty"`
-	MappingStatuses   []string `json:"mapping_statuses"`
-	EvidenceLevel     string   `json:"evidence_level"`
-	SharedMotifTFs    int      `json:"shared_motif_tfs"`
-	PromoterStart     *uint64  `json:"promoter_start,omitempty"`
-	PromoterEnd       *uint64  `json:"promoter_end,omitempty"`
-	HitStart          *uint64  `json:"hit_start,omitempty"`
-	HitEnd            *uint64  `json:"hit_end,omitempty"`
-	Strand            string   `json:"strand,omitempty"`
+	MaxMotifSites   int      `json:"max_motif_sites"`
+	MotifIDs        []string `json:"motif_ids"`
+	MotifNames      []string `json:"motif_names,omitempty"`
+	MappingStatuses []string `json:"mapping_statuses"`
+	EvidenceLevel   string   `json:"evidence_level"`
+	SharedMotifTFs  int      `json:"shared_motif_tfs"`
+	PromoterStart   *uint64  `json:"promoter_start,omitempty"`
+	PromoterEnd     *uint64  `json:"promoter_end,omitempty"`
+	HitStart        *uint64  `json:"hit_start,omitempty"`
+	HitEnd          *uint64  `json:"hit_end,omitempty"`
+	Strand          string   `json:"strand,omitempty"`
 }
 
 type TFTargetResult struct {
@@ -302,11 +302,9 @@ type TFTargetOptions struct {
 	Status string
 	Policy string
 	MaxP   float64
-	// MinSites requires this many distinct sites of one and the same motif in
-	// the promoter before a target is admitted. 0 and 1 mean "no filter".
-	// A single marginal site in a 1 kb promoter is not evidence: at p=1e-4 a
-	// single motif reaches chance-level coverage, so this is the cheapest way to
-	// drop redundant calls without losing TF coverage.
+	// MinSites requires this many non-overlapping inclusive intervals of one
+	// motif, collapsing opposite strands at the same position. This is a
+	// candidate-support gate, not experimentally calibrated confidence.
 	MinSites int
 }
 
@@ -368,7 +366,8 @@ func (j *jobState) tfTargets(opts TFTargetOptions) (TFTargetResult, error) {
 		motifs     map[string]bool
 		names      map[string]bool
 		sites      map[string]bool
-		motifSites map[string]map[string]bool
+		motifSites map[string][]siteInterval
+		intervals  []siteInterval
 	}
 	byTarget := map[string]*aggregate{}
 	err = j.data.forEachAt(j.data.tfOffsets[tfID], func(e Edge) error {
@@ -396,7 +395,7 @@ func (j *jobState) tfTargets(opts TFTargetOptions) (TFTargetResult, error) {
 				row: TFTargetRow{TargetID: e.TargetID, TargetSymbol: symbol, TargetDescription: description,
 					EvidenceLevel: e.EvidenceLevel, MappingStatuses: []string{}},
 				motifs: map[string]bool{}, names: map[string]bool{}, sites: map[string]bool{},
-				motifSites: map[string]map[string]bool{},
+				motifSites: map[string][]siteInterval{},
 			}
 			byTarget[e.TargetID] = agg
 		}
@@ -422,11 +421,9 @@ func (j *jobState) tfTargets(opts TFTargetOptions) (TFTargetResult, error) {
 			key = fmt.Sprintf("%s|%s|%v|%v|%v", e.TargetID, e.MotifID, e.HitStart, e.HitEnd, e.Strand)
 		}
 		agg.sites[key] = true
+		agg.intervals = append(agg.intervals, interval(e.HitStart, e.HitEnd)...)
 		if e.MotifID != "" {
-			if agg.motifSites[e.MotifID] == nil {
-				agg.motifSites[e.MotifID] = map[string]bool{}
-			}
-			agg.motifSites[e.MotifID][key] = true
+			agg.motifSites[e.MotifID] = append(agg.motifSites[e.MotifID], interval(e.HitStart, e.HitEnd)...)
 		}
 		if !containsString(agg.row.MappingStatuses, status) {
 			agg.row.MappingStatuses = append(agg.row.MappingStatuses, status)
@@ -438,10 +435,10 @@ func (j *jobState) tfTargets(opts TFTargetOptions) (TFTargetResult, error) {
 	}
 	rows := make([]TFTargetRow, 0, len(byTarget))
 	for _, agg := range byTarget {
-		agg.row.SiteCount = len(agg.sites)
+		agg.row.SiteCount = independentSiteCount(agg.intervals)
 		for _, sites := range agg.motifSites {
-			if len(sites) > agg.row.MaxMotifSites {
-				agg.row.MaxMotifSites = len(sites)
+			if count := independentSiteCount(sites); count > agg.row.MaxMotifSites {
+				agg.row.MaxMotifSites = count
 			}
 		}
 		if opts.MinSites > 1 && agg.row.MaxMotifSites < opts.MinSites {

@@ -154,12 +154,22 @@ func receiveTFUpload(w http.ResponseWriter, r *http.Request) (string, string, er
 }
 
 type tfTargetUpstreamRow struct {
-	TFID           string   `json:"tf_id"`
-	TFSymbol       string   `json:"tf_symbol"`
-	ModuleTargets  int      `json:"module_targets"`
-	NSites         int      `json:"n_sites"`
-	BestP          *float64 `json:"best_p"`
-	EvidenceLevels string   `json:"evidence_levels,omitempty"`
+	TFID              string   `json:"tf_id"`
+	TFSymbol          string   `json:"tf_symbol"`
+	ModuleTargets     int      `json:"module_targets"`
+	NSites            int      `json:"n_sites"`
+	BestP             *float64 `json:"best_p"`
+	EvidenceLevels    string   `json:"evidence_levels,omitempty"`
+	BackgroundTargets int      `json:"background_targets"`
+	ExpectedTargets   *float64 `json:"expected_targets"`
+	FoldEnrichment    *float64 `json:"fold_enrichment"`
+	EnrichmentP       *float64 `json:"enrichment_p"`
+	FDR               *float64 `json:"fdr"`
+	MappingStatuses   []string `json:"mapping_statuses"`
+	MotifGroup        string   `json:"motif_group"`
+	SharedGroupTFs    int      `json:"shared_group_tfs"`
+	TFInNetwork       bool     `json:"tf_in_network"`
+	ModuleCorrelation *float64 `json:"module_correlation"`
 }
 
 // tfTargetUpstream aggregates the imported prior over a module gene list.
@@ -171,7 +181,8 @@ func (h *ProjectHandler) tfTargetUpstream(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		Genes []string `json:"genes"`
+		Genes  []string `json:"genes"`
+		Module string   `json:"module"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
 	if err := dec.Decode(&req); err != nil {
@@ -180,6 +191,10 @@ func (h *ProjectHandler) tfTargetUpstream(w http.ResponseWriter, r *http.Request
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		http.Error(w, "invalid gene list", http.StatusBadRequest)
+		return
+	}
+	if req.Module != "" {
+		h.modulePriorAnalysis(w, r, s, req.Module)
 		return
 	}
 	seen := map[string]struct{}{}

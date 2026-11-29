@@ -18,6 +18,24 @@ import (
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 4 && os.Args[1] == "--job-dir" {
+		if os.Getenv("PROJECT_MODULE_PRIOR_FIXTURE") == "1" {
+			root, step := os.Args[2], os.Args[4]
+			names := map[string]string{"filter": "step1_filter.json", "soft_threshold": "step2_sft.json", "network": "step3_modules.json", "module_trait": "step4_mtrait.json"}
+			data := `{}`
+			if step == "network" {
+				data = `{"genes":["TF1","G1","G2","G3"],"colors":["blue","blue","blue","grey"]}`
+			}
+			if step == "module_trait" {
+				data = `{"genes":["TF1","G1","G2","G3"],"modules":["blue","grey"],"kme":[[0.8,0.1],[0.9,0.2],[0.7,0.3],[0.2,0.9]]}`
+			}
+			_ = os.WriteFile(filepath.Join(root, names[step]), []byte(data), 0600)
+			if step == "filter" {
+				_ = os.WriteFile(filepath.Join(root, "step1_filtered.tsv"), []byte("gene\ts1\nTF1\t1\nG1\t2\nG2\t3\nG3\t4\n"), 0600)
+				_ = os.WriteFile(filepath.Join(root, "step1_genes.txt"), []byte("TF1\nG1\nG2\nG3\n"), 0600)
+			}
+			os.Exit(0)
+		}
+
 		if os.Getenv("PROJECT_HTTP_WAIT") == "1" {
 			time.Sleep(time.Minute)
 			os.Exit(3)

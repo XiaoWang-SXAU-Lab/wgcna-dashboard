@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/XiaoWang-SXAU-Lab/wgcna-dashboard/internal/subproc"
 )
@@ -207,7 +208,14 @@ func writePolicyTSV(dir string, rows []exportedPolicyRow, configs []exportedPoli
 	return rowsPath, configPath, nil
 }
 
-func (m *Manager) ExportBackground(ctx context.Context, id string) (string, string, error) {
+func (m *Manager) ExportBackground(ctx context.Context, id string, scopes ...string) (string, string, error) {
+	scope := "filtered"
+	if len(scopes) > 0 && scopes[0] != "" {
+		scope = scopes[0]
+	}
+	if scope != "filtered" && scope != "all" {
+		return "", "", fmt.Errorf("%w: background scope must be filtered or all", ErrUnsupportedFormat)
+	}
 	if !backgroundExportMu.TryLock() {
 		return "", "", fmt.Errorf("a regulatory background export is already running; wait for it to finish")
 	}
@@ -267,15 +275,10 @@ func (m *Manager) ExportBackground(ctx context.Context, id string) (string, stri
 	// Keep the build inside the temporary directory so a failure cannot leave a
 	// multi-gigabyte partial database behind, then publish it atomically.
 	out := filepath.Join(tmpDir, "background-v3.db")
-	finalName := "regutrace-" + id + "-background-v3.db"
+	finalName := fmt.Sprintf("regutrace-%s-background-v3-%s-%d.db", id, scope, time.Now().UnixNano())
 	finalPath := filepath.Join(dir, finalName)
-	// Replace any earlier export for this job; repeated clicks would otherwise
-	// accumulate ~1.4 GB copies that nothing ever cleans up.
-	if stale, err := filepath.Glob(filepath.Join(dir, "regutrace-"+id+"-background-v3*.db")); err == nil {
-		for _, path := range stale {
-			_ = os.Remove(path)
-		}
-	}
+	// Keep exports immutable so concurrent downloads and the other scope remain
+	// usable. Each build is published only after validate-db succeeds.
 	args := []string{
 		"background",
 		"--tf-genes", tfGenes,
@@ -295,6 +298,12 @@ func (m *Manager) ExportBackground(ctx context.Context, id string) (string, stri
 	}
 	if mappingMode != "" {
 		args = append(args, "--mapping-mode", mappingMode)
+	}
+	if scope == "filtered" {
+		// Match the target-list non-overlapping per-motif site gate.
+		args = append(args, "--min-sites", "2", "--site-count", "independent")
+	} else {
+		args = append(args, "--min-sites", "1")
 	}
 	if referencePackDir != "" {
 		candidate := firstExisting(packMetadataPath(referencePackDir, "specificity_groups"), filepath.Join(referencePackDir, "motif-specificity-groups.tsv"))

@@ -33,9 +33,8 @@ const targetStatus = ref('')
 const targetPolicy = ref<RegutraceMotifPolicy>(props.defaultPolicy ?? 'best')
 const policyInfo = ref<RegutracePolicyInfo | null>(null)
 const targetMaxP = ref('')
-// A single marginal site in a 1 kb promoter is not evidence: one motif at
-// p=1e-4 already reaches chance-level promoter coverage. Requiring two sites of
-// the same motif cuts most of the redundancy without dropping any TF.
+// Require non-overlapping sites of one motif. This is a candidate-support
+// filter, not a validated confidence score or a guarantee of TF coverage.
 const requireTwoSites = ref(true)
 const showSequence = ref(false)
 let targetSeq = 0
@@ -167,7 +166,7 @@ watch(() => [props.view.tf_id, props.selectedMotif], () => {
           </div>
         </div>
         <div class="ms-auto small text-end">
-          <div>{{ text('全部候选靶标（筛选前）', 'All candidate targets (before filters)') }}: <b>{{ formatNumber(view.target_count) }}</b></div>
+          <details><summary>{{ text('原始命中（未筛选）', 'Raw hits (unfiltered)') }}</summary>{{ formatNumber(view.target_count) }} {{ text('个去重候选基因；全部 motif、≥1 位点。筛选后数量见下方列表。', 'unique candidate genes; all motifs, ≥1 site. Filtered count appears in the target list below.') }}</details>
           <div v-if="view.shared_pwm_tf_count > 1" class="text-warning-emphasis">
             {{ text('共享 PWM 的 TF', 'TFs sharing PWM') }}: {{ view.shared_pwm_tf_count }}
           </div>
@@ -221,7 +220,7 @@ watch(() => [props.view.tf_id, props.selectedMotif], () => {
           <div class="small text-muted mb-1">
             {{ text('候选靶标（按 best p 排序，分页）', 'Candidate targets (best p, paginated)') }}
             · <b>{{ targetTotal.toLocaleString() }}</b>
-            {{ requireTwoSites ? text('个（每个 motif 至少 2 个位点）', ' (at least 2 sites of one motif)') : text('个（含单一位点）', ' (single sites included)') }}
+            {{ requireTwoSites ? text('个（每个 motif 至少 2 个非重叠位点）', ' (at least 2 non-overlapping sites of one motif)') : text('个（含单一位点）', ' (single sites included)') }}
           </div>
           <details class="mb-2">
             <summary class="small text-muted">{{ text('高级筛选（motif 策略、映射状态、p 值）', 'Advanced filters (motif policy, mapping status, p value)') }}</summary>
@@ -260,7 +259,7 @@ watch(() => [props.view.tf_id, props.selectedMotif], () => {
           <div class="form-check form-check-inline mb-2">
             <input id="rt-min-sites" v-model="requireTwoSites" class="form-check-input" type="checkbox" @change="searchTargets" />
             <label class="form-check-label small" for="rt-min-sites">
-              {{ text('要求同一 motif 至少 2 个位点', 'Require at least 2 sites of the same motif') }}
+              {{ text('要求同一 motif 至少 2 个非重叠位点', 'Require at least 2 non-overlapping sites of the same motif') }}
             </label>
             <span class="small text-muted ms-1">
               {{ text('单一位点（尤其 8-mer）在 1 kb 启动子上会达到随机水平的命中率；两位点是更保守的准入标准。上方的候选数是筛选前的总量。', 'A single site (especially an 8-mer) reaches chance-level coverage in a 1 kb promoter; two independent sites are the more conservative admission standard. The count above is the pre-filter total.') }}
@@ -280,7 +279,7 @@ watch(() => [props.view.tf_id, props.selectedMotif], () => {
           <div v-if="targetBusy" class="small text-muted"><span class="spinner-border spinner-border-sm me-2"></span>{{ text('读取 target…', 'Loading targets…') }}</div>
           <div v-else class="table-responsive" style="max-height: 21rem; overflow: auto">
             <table class="table table-sm align-middle" style="min-width: 620px">
-              <thead><tr><th>Target</th><th style="white-space:nowrap">best p</th><th>{{ text('位点', 'sites') }}</th><th>Motif</th><th>{{ text('状态', 'Status') }}</th><th></th></tr></thead>
+              <thead><tr><th>Target</th><th style="white-space:nowrap">best p</th><th>{{ text('非重叠位点', 'Non-overlapping sites') }}</th><th>Motif</th><th>{{ text('状态', 'Status') }}</th><th></th></tr></thead>
               <tbody>
                 <tr v-for="row in targetRows" :key="row.target_id">
                   <td><span class="fw-semibold">{{ row.target_symbol }}</span><div class="small text-muted">{{ row.target_id }}</div></td>
@@ -315,7 +314,7 @@ watch(() => [props.view.tf_id, props.selectedMotif], () => {
         <pre v-if="showSequence" class="small bg-light border rounded p-2 mt-2 mb-0" style="white-space: pre-wrap; max-height: 12rem; overflow: auto">{{ proteinSequence }}</pre>
       </div>
       <p class="small text-muted mt-2 mb-0">
-        {{ text('Motif 策略只改变当前 target 视图：全部候选保留在库中，strict/calibrated 映射始终保留，ambiguous 不进入 best/reps 视图。全量 evidence/background 导出保留全部原始候选；policy 只影响 target/regulator 查询和 v3 tf_motif_policy 表。best/reps 的排序只使用 architecture、coverage、identity 和 bitscore，不使用 DNA-contact、reciprocity 或 full-length similarity。所有 PWM promoter 命中都是计算候选（evidence level D）；映射状态和位点 p 值都不是实验验证或真实调控概率。', 'The motif policy changes only the current target view: all candidate motifs remain stored, strict/calibrated mappings are always retained, and ambiguous mappings do not enter best/reps views. Full evidence/background exports retain all original candidates; policy-specific access is the target/regulator query and the v3 tf_motif_policy table. best/reps ranking uses only architecture, coverage, identity and bitscore; it does not use DNA-contact residues, reciprocity or full-length similarity. All PWM promoter hits are computational candidates (evidence level D); mapping status and site p-values are not experimental validation or true regulatory probabilities.') }}
+        {{ text('Motif 策略只改变当前 target 视图：全部候选保留在库中，strict/calibrated 映射始终保留，ambiguous 不进入 best/reps 视图。全量 evidence/background 导出保留全部原始候选；policy 只影响 target/regulator 查询和 v3 tf_motif_policy 表。best/reps 的排序只使用 architecture、coverage、identity 和 bitscore，不使用 DNA-contact、reciprocity 或 full-length similarity。所有 PWM promoter 命中都是计算候选（evidence level D）；映射状态和位点 p 值都不是实验验证或真实调控概率。', 'The motif policy changes only the current target view: all candidate motifs remain stored, strict/calibrated mappings are always retained, and ambiguous mappings do not enter best/reps views. Full evidence exports retain all original candidates; background DB exports follow the filtered/all scope selector; policy-specific access is the target/regulator query and the v3 tf_motif_policy table. best/reps ranking uses only architecture, coverage, identity and bitscore; it does not use DNA-contact residues, reciprocity or full-length similarity. All PWM promoter hits are computational candidates (evidence level D); mapping status and site p-values are not experimental validation or true regulatory probabilities.') }}
       </p>
     </div>
   </div>

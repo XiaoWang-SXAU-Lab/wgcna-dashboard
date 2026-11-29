@@ -1432,8 +1432,8 @@ export function regutraceBackgroundUrl(
   return `${BASE}/toolkits/regutrace/jobs/${id}/export?${p.toString()}`
 }
 
-export function regutraceRegulatoryBackgroundDbUrl(id: string): string {
-  return `${BASE}/toolkits/regutrace/jobs/${id}/export?kind=background`
+export function regutraceRegulatoryBackgroundDbUrl(id: string, scope: 'filtered' | 'all' = 'filtered'): string {
+  return `${BASE}/toolkits/regutrace/jobs/${id}/export?kind=background&scope=${scope}`
 }
 
 export function regutraceExportUrl(
@@ -1453,13 +1453,35 @@ export interface TfTargetUpstreamRow {
   n_sites: number
   best_p?: number | null
   evidence_levels?: string
+  background_targets?: number
+  expected_targets?: number | null
+  fold_enrichment?: number | null
+  enrichment_p?: number | null
+  fdr?: number | null
+  mapping_statuses?: string[]
+  motif_group?: string
+  shared_group_tfs?: number
+  tf_in_network?: boolean
+  module_correlation?: number | null
+}
+export interface ModulePriorAnalysis {
+  gene_count: number
+  rows: TfTargetUpstreamRow[]
+  requested_gene_count?: number
+  universe_size?: number
+  requested_universe_size?: number
+  tested_tfs?: number
+  enrichment_available?: boolean
+  correlation_available?: boolean
+  provenance?: Record<string, string>
+  warnings?: string[]
 }
 
-export async function getTfTargetUpstream(id: string, genes: string[]): Promise<{ gene_count: number; rows: TfTargetUpstreamRow[] }> {
+export async function getTfTargetUpstream(id: string, genes: string[], module?: string): Promise<ModulePriorAnalysis> {
   const res = await fetch(`${BASE}/projects/${id}/tf-target/upstream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ genes }),
+    body: JSON.stringify({ genes, module }),
   })
   if (!res.ok) throw new Error(await res.text())
   return res.json()

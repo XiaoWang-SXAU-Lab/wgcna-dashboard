@@ -596,7 +596,7 @@ func (h *RegutraceHandler) export(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch kind {
 	case "background":
-		path, name, err = h.mgr.ExportBackground(r.Context(), r.PathValue("id"))
+		path, name, err = h.mgr.ExportBackground(r.Context(), r.PathValue("id"), r.URL.Query().Get("scope"))
 	case "prior":
 		includeExploratory := strings.EqualFold(r.URL.Query().Get("include_exploratory"), "true") || r.URL.Query().Get("include_exploratory") == "1"
 		path, name, err = h.mgr.ExportPrior(r.Context(), r.PathValue("id"), r.URL.Query().Get("policy"), r.URL.Query().Get("tfs"), includeExploratory)

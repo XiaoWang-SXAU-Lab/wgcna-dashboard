@@ -10,6 +10,7 @@ import {
   getRegutracePromoter,
   getRegutraceSiteEvidence,
   getRegutraceTFView,
+  getRegutraceTFTargets,
   queryRegutrace,
   regutraceExportUrl,
   regutracePriorUrl,
@@ -40,6 +41,7 @@ import RegutraceMotifExplorer from '../components/RegutraceMotifExplorer.vue'
 import RegutraceEnrichment from '../components/RegutraceEnrichment.vue'
 import RegutraceProvenance from '../components/RegutraceProvenance.vue'
 import RegutraceTargetRegulators from '../components/RegutraceTargetRegulators.vue'
+import '../assets/regutrace.css'
 
 const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
 const route = useRoute()
@@ -172,6 +174,7 @@ const backgroundExportable = computed(() => {
   if (!j.params?.phase3_artifacts) return false
   return !!(summary.value?.site_only || summary.value?.site_table_available)
 })
+const backgroundExportScope = ref<'filtered' | 'all'>('filtered')
 const backgroundExportBusy = ref(false)
 let backgroundExportTimer: number | undefined
 function endBackgroundExport() {
@@ -232,6 +235,41 @@ const paramsDirty = computed(() => {
     !!p.use_scan_cache !== useScanCache.value ||
     !!p.sites_only !== sitesOnly.value ||
     (p.mapping_mode ?? 'strict') !== mappingMode.value
+})
+
+// Coverage funnel: the layers a TF passes through, so the page shows where the
+// loss happens instead of listing unrelated totals.
+const coverageLayers = computed(() => {
+  const s = summary.value
+  if (!s) return []
+  const base = s.tf_identified ?? s.unique_tfs ?? 0
+  if (!base) return []
+  const pct = (n?: number) => (n == null ? null : Math.round((n / base) * 1000) / 10)
+  const rows = [
+    { label: text('已鉴定 TF', 'TFs identified'), count: base as number | null, pct: 100 as number | null },
+    { label: text('有候选 motif', 'With candidate motif'), count: s.tf_mapped ?? null, pct: pct(s.tf_mapped) },
+    { label: text('motif 可测', 'Motif testable'), count: s.tfs_with_testable_motifs ?? null, pct: pct(s.tfs_with_testable_motifs) },
+    { label: text('有候选靶标', 'With candidate targets'), count: s.tfs_with_targets ?? null, pct: pct(s.tfs_with_targets) },
+  ]
+  return rows.filter((r) => r.count != null && r.pct != null)
+})
+
+// Report the untestable count only when testability was computed; otherwise a
+// zero would read as "everything is testable".
+const untestableFigure = computed(() => {
+  const s = summary.value
+  if (!s || !s.testability_available) return null
+  return { count: s.unattainable_motifs ?? 0, total: s.motif_library_size }
+})
+
+const runStatusTone = computed(() => {
+  switch (job.value?.status) {
+    case 'succeeded': return ''
+    case 'failed': return 'is-bad'
+    case 'validating':
+    case 'running': return 'is-warn'
+    default: return 'is-idle'
+  }
 })
 
 const statusLabel = computed(() => statusText(job.value?.status))
@@ -303,6 +341,41 @@ const cataloguePageCount = computed(() => Math.max(1, Math.ceil(filteredCatalogu
 const catalogueRows = computed(() => filteredCatalogue.value.slice(
   (cataloguePage.value - 1) * cataloguePageSize, cataloguePage.value * cataloguePageSize))
 watch([familyFilter, catalogueSearch, mappingFilter, testabilityFilter, summary], () => { cataloguePage.value = 1 })
+
+// Fetch only visible TF counts through the same admission path as the detail
+// list. Do not relabel the unfiltered catalogue count as a filtered result.
+const admittedCounts = ref<Record<string, number>>({})
+const admittedErrors = ref<Record<string, boolean>>({})
+const countKey = (id: string) => `${jobId.value}|${presetPolicy.value}|${id}`
+const admittedCount = (id: string) => admittedCounts.value[countKey(id)]
+let countGeneration = 0
+watch([resultTab, catalogueRows, presetPolicy, jobId, summary], async (_, __, onCleanup) => {
+  const generation = ++countGeneration
+  onCleanup(() => { if (countGeneration === generation) countGeneration++ })
+  if (!jobId.value || !summary.value) return
+  const ids = resultTab.value === 'catalogue'
+    ? catalogueRows.value.map(item => item.id)
+    : []
+  const runId = jobId.value
+  const policy = presetPolicy.value
+  const pending = ids.filter(id => admittedCounts.value[`${runId}|${policy}|${id}`] == null)
+  // Keep disk-backed query concurrency bounded even when paging quickly.
+  const load = async () => {
+    while (pending.length && generation === countGeneration) {
+      const id = pending.shift()!
+      const key = `${runId}|${policy}|${id}`
+      try {
+        const result = await getRegutraceTFTargets(runId, id, { limit: 1, motif_policy: policy, min_sites: 2 })
+        if (generation !== countGeneration) return
+        admittedCounts.value[key] = result.total
+        delete admittedErrors.value[key]
+      } catch {
+        if (generation === countGeneration) admittedErrors.value[key] = true
+      }
+    }
+  }
+  await Promise.all([load(), load()])
+}, { immediate: true })
 const chartItems = computed<RegutraceCountItem[]>(() => {
   if (!summary.value) return []
   return chartMode.value === 'tf' ? summary.value.top_tfs : summary.value.top_motifs
@@ -1199,6 +1272,7 @@ onBeforeUnmount(() => {
 <template>
   <SidebarDrawer>
     <template #sidebar>
+      <div class="rt-page rt-rail">
       <h6 class="fw-semibold mb-1">{{ text('TF–Target 预测', 'TF–target prediction') }}</h6>
       <p class="text-muted small mb-3">
         {{ text('本地扫描 promoter 上的 PWM 结合位点，输出带坐标的 TF–target 候选证据。结果级别为 D（计算预测），不是体内 binding 证据。', 'Scan promoter PWM sites locally and produce coordinate-aware TF–target candidates. Results are level D (computational prediction), not in vivo binding evidence.') }}
@@ -1252,7 +1326,7 @@ onBeforeUnmount(() => {
         <div class="pt-2">
       <div class="mb-3">
         <label class="form-label small mb-1">{{ text('分析模式', 'Analysis mode') }}</label>
-        <div class="btn-group w-100 flex-wrap" role="group" aria-label="ReguTrace analysis mode">
+        <div class="rt-segment" role="group" aria-label="ReguTrace analysis mode">
           <button type="button" class="btn btn-sm" :class="packMode ? 'btn-primary' : 'btn-outline-primary'"
             :disabled="!info?.packs?.length" @click="setScanMode('pack')">
             <i class="bi bi-box-seam me-1"></i>{{ text('自动预测', 'Automatic prediction') }}
@@ -1473,8 +1547,10 @@ onBeforeUnmount(() => {
       <p v-if="paramsDirty && job?.status === 'succeeded'" class="small text-warning mt-2 mb-0">
         <i class="bi bi-exclamation-triangle me-1"></i>{{ text('参数已修改，当前结果仍来自旧参数；重新运行后更新。', 'Parameters changed; the current results are from the previous run. Re-run to update.') }}
       </p>
+      </div>
     </template>
 
+    <div class="rt-page">
     <div class="mb-3">
       <h4 class="mb-1">{{ text('ReguTrace：TF–Target 候选', 'ReguTrace: TF–target candidates') }}</h4>
       <p class="text-muted small mb-0">
@@ -1502,30 +1578,51 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-if="summary">
-      <div class="d-flex align-items-start flex-wrap gap-2 mb-3">
-        <div>
-          <h5 class="mb-1">{{ text('本次 ReguTrace 结果', 'ReguTrace results') }}</h5>
-          <div class="small text-muted">
-            {{ text('独立 toolkit，不依赖 WGCNA 项目，也不要求先执行项目流程。', 'Standalone toolkit; it does not depend on a WGCNA project or a project run.') }}
-            <span v-if="job?.id">· job <code>{{ job.id }}</code></span>
-            <span v-if="!summary.site_only && priorReady" class="badge text-bg-success ms-2">{{ text('可用于 WGCNA prior', 'Prior-ready') }}</span>
-            <span v-if="!summary.site_only && !priorReady" class="badge text-bg-warning ms-2">{{ text('仅 motif 候选，不可直接作 prior', 'Motif-only; not a prior') }}</span>
+      <div class="rt-run">
+        <div class="rt-run-head">
+          <span class="rt-status" :class="runStatusTone"><span class="pip"></span>{{ statusLabel }}</span>
+          <span v-if="job?.id" class="rt-run-id">job {{ job.id }}</span>
+          <span v-if="!summary.site_only" class="rt-tag" :class="priorReady ? 'rt-tag-ok' : 'rt-tag-warn'">
+            {{ priorReady ? text('可用于 WGCNA prior', 'Prior-ready') : text('仅 motif 候选，不可作 prior', 'Motif-only; not a prior') }}
+          </span>
+        </div>
+        <div class="rt-figs">
+          <div class="rt-fig">
+            <div class="rt-fig-n">{{ (summary.promoters ?? 0).toLocaleString() }}</div>
+            <div class="rt-fig-k">{{ text('启动子', 'Promoters') }}</div>
           </div>
-          <div class="small mt-1">
-            <b>{{ (summary.tf_identified ?? summary.unique_tfs ?? 0).toLocaleString() }}</b> {{ text('个转录因子已鉴定', 'TFs identified') }}
-            · <b>{{ (summary.tfs_with_targets ?? 0).toLocaleString() }}</b> {{ text('个有候选靶标', 'with candidate targets') }}
-            · {{ text('证据等级 D（计算预测，未经实验验证）', 'evidence level D (computational prediction, not experimentally validated)') }}
+          <div class="rt-fig">
+            <div class="rt-fig-n">{{ (summary.tf_identified ?? summary.unique_tfs ?? 0).toLocaleString() }}</div>
+            <div class="rt-fig-k">{{ text('已鉴定 TF', 'TFs identified') }}</div>
           </div>
-          <div class="small text-muted">
-            {{ text('下方列表默认只显示由同一 motif 至少 2 个位点支持的靶标；未筛选的候选总量在“技术细节”中。', 'Lists below show only targets supported by at least two sites of one motif by default; unfiltered candidate counts are under Technical details.') }}
+          <div class="rt-fig">
+            <div class="rt-fig-n">
+              {{ (summary.tf_mapped ?? 0).toLocaleString() }}<small v-if="coverageLayers.length > 1">/ {{ coverageLayers[1].pct }}%</small>
+            </div>
+            <div class="rt-fig-k">{{ text('有候选 motif', 'With candidate motif') }}</div>
+          </div>
+          <div class="rt-fig">
+            <div class="rt-fig-n">{{ (summary.tfs_with_targets ?? 0).toLocaleString() }}</div>
+            <div class="rt-fig-k">{{ text('有候选靶标', 'With candidate targets') }}</div>
+          </div>
+          <div class="rt-fig" :class="{ 'is-warn': untestableFigure && untestableFigure.count > 0 }">
+            <div class="rt-fig-n" v-if="untestableFigure">
+              {{ untestableFigure.count.toLocaleString() }}<small v-if="untestableFigure.total">/ {{ untestableFigure.total.toLocaleString() }}</small>
+            </div>
+            <div class="rt-fig-n" v-else>—</div>
+            <div class="rt-fig-k">{{ text('不可测 motif', 'Untestable motifs') }}</div>
           </div>
         </div>
         <div class="ms-auto d-flex flex-wrap gap-2 align-items-center">
+          <select v-if="backgroundExportable" v-model="backgroundExportScope" class="form-select form-select-sm" style="width: auto" :disabled="backgroundExportBusy" :aria-label="text('调控背景导出范围', 'Background export scope')">
+            <option value="filtered">{{ text('筛选后（默认）：同一 motif ≥2 非重叠位点', 'Filtered (default): ≥2 non-overlapping sites of one motif') }}</option>
+            <option value="all">{{ text('全量：包含单个位点候选', 'All: include single-site candidates') }}</option>
+          </select>
           <a v-if="backgroundExportable" class="btn btn-success btn-sm" :class="{ disabled: backgroundExportBusy }"
              :aria-disabled="backgroundExportBusy"
-             :href="backgroundExportBusy ? undefined : regutraceRegulatoryBackgroundDbUrl(job?.id ?? '')" download
+             :href="backgroundExportBusy ? undefined : regutraceRegulatoryBackgroundDbUrl(job?.id ?? '', backgroundExportScope)" download
              @click="onExportBackground"
-             :title="text('生成 schema v3 regulatory background SQLite 并下载；包含 all/best/reps policy 和完整 provenance。约 1.3 GB，需要数分钟，期间请勿重复点击。', 'Build and download the schema v3 regulatory background SQLite with all/best/reps policy and full provenance. About 1.3 GB and several minutes; do not click twice.')">
+             :title="text('导出供 rsWGCNA 导入的 SQLite；按所选范围生成，保留 all/best/reps 策略与筛选来源记录。需要数分钟。', 'Export SQLite for rsWGCNA import using the chosen scope, preserving all/best/reps policies and admission provenance. May take several minutes.')">
             <span v-if="backgroundExportBusy" class="spinner-border spinner-border-sm me-1"></span>
             <i v-else class="bi bi-database-down me-1"></i>
             {{ backgroundExportBusy ? text('正在生成…', 'Building…') : text('导出调控背景 (.db)', 'Export Regulatory Background (.db)') }}
@@ -1535,6 +1632,7 @@ onBeforeUnmount(() => {
             {{ text('本任务不能导出调控背景', 'Background export unavailable for this run') }}
           </span>
         </div>
+        <p v-if="backgroundExportable" class="small text-muted w-100 mb-0">{{ backgroundExportScope === 'filtered' ? text('筛选后：同一 motif ≥2 个非重叠扫描位点；默认 pairs 使用 best 策略。过滤对库内 all/best/reps 查询均生效。', 'Filtered: ≥2 non-overlapping sites of one motif; default pairs use best policy. Admission applies to all/best/reps queries in the DB.') : text('全量：保留含单个位点的候选。默认 pairs 使用 best 策略，库中同时保留 all/reps。', 'All: retains single-site candidates. Default pairs use best policy; all/reps remain available in the DB.') }} {{ text('均为 D 级计算候选，非实验验证。', 'All are level D computational candidates, not experimental validation.') }}</p>
         <details class="w-100 mt-2">
           <summary class="small text-muted">{{ text('其他导出（全量证据表、prior、promoter、报告）', 'Other exports (full evidence, prior, promoters, report)') }}</summary>
           <div class="d-flex flex-wrap gap-2 align-items-center mt-2">
@@ -1587,11 +1685,26 @@ onBeforeUnmount(() => {
           </div>
         </details>
       </div>
+
+      <template v-if="coverageLayers.length > 1">
+        <h2 class="rt-h2">{{ text('覆盖层级', 'Coverage by layer') }}</h2>
+        <div class="rt-funnel">
+          <div v-for="layer in coverageLayers" :key="layer.label" class="rt-fl">
+            <span class="rt-fl-lbl">{{ layer.label }}</span>
+            <span class="rt-fl-track"><span class="rt-fl-fill" :style="{ width: layer.pct + '%' }"></span></span>
+            <span class="rt-fl-val">{{ (layer.count ?? 0).toLocaleString() }}<em>{{ layer.pct }}%</em></span>
+          </div>
+        </div>
+        <p class="rt-hint" style="margin-bottom: 16px">
+          {{ text('损失主要发生在 motif 映射层；“查不到”通常表示该家族缺少实验 motif，而不是没有调控关系。全部结果证据等级为 D（计算预测），不是体内 binding 证据。', 'Most of the loss happens at motif mapping; "not found" usually means the family has no experimental motif, not that no regulation exists. Every result is evidence level D (computational prediction), not in vivo binding evidence.') }}
+        </p>
+      </template>
+
       <p v-if="!summary.site_only" class="small text-muted mb-3">
         {{ text('SQLite 推荐用于查询和 Data Import；CSV/TSV 是全量 hit 表，Excel 最多只能打开 1,048,576 行。', 'SQLite is recommended for querying and Data Import; CSV/TSV are full hit tables and Excel is limited to 1,048,576 rows.') }}
       </p>
 
-      <ul class="nav nav-tabs rg-result-tabs mb-3" role="tablist">
+      <ul class="nav nav-tabs rt-tabs" role="tablist">
         <li v-for="tab in resultTabs" :key="tab[0]" class="nav-item">
           <button class="nav-link" :class="{ active: resultTab === tab[0] }" type="button" @click="onResultTab(tab[0])">{{ tab[1] }}</button>
         </li>
@@ -1613,12 +1726,12 @@ onBeforeUnmount(() => {
 
       <div v-show="resultTab === 'overview'" v-if="(summary.top_tfs ?? []).length" class="card mb-3">
         <div class="card-body">
-          <h6 class="mb-1">{{ text('候选靶标最多的转录因子', 'TFs with the most candidate targets') }}</h6>
-          <p class="small text-muted mb-2">{{ text('点一个 TF 直接看它的靶标列表（列表默认只显示同一 motif ≥2 个位点支持的靶标）。顺序按未筛选的候选数排列，原始数在悬停提示里。', 'Select a TF to open its target list (by default only targets supported by ≥2 sites of one motif are shown). Ordered by the unfiltered candidate count, shown on hover.') }}</p>
+          <h6 class="mb-1">{{ text('转录因子查询入口', 'Explore transcription factors') }}</h6>
+          <p class="small text-muted mb-2">{{ text('从原始命中覆盖较广的 TF 开始浏览；这不是调控可信度排名。点击后按当前 motif 策略和同一 motif ≥2 非重叠位点筛选候选。', 'Browse TFs with broad raw hit coverage; this is not a confidence ranking. Open a TF to filter candidates by the current motif policy and ≥2 non-overlapping sites of one motif.') }}</p>
           <div class="d-flex flex-wrap gap-2">
             <button v-for="item in (summary.top_tfs ?? []).slice(0, 10)" :key="item.id" type="button"
                     class="btn btn-sm btn-outline-secondary" @click="openCatalogueTF(item.id)"
-                    :title="`${text('未筛选候选靶标', 'Unfiltered candidate targets')}: ${item.targets.toLocaleString()}`">
+>
               {{ item.name || item.id }}
             </button>
           </div>
@@ -1750,15 +1863,21 @@ onBeforeUnmount(() => {
             </select>
             <button v-if="familyFilter" class="btn btn-sm btn-outline-secondary" @click="familyFilter = ''">{{ familyFilter }} ×</button>
           </div>
+          <p class="small text-muted">{{ text('计数口径：', 'Count definition: ') }}<b>{{ presetPolicy }}</b> · {{ text('同一 motif ≥2 非重叠位点；按靶基因 ID 去重。多个 motif 命中同一基因只计一次。仍是 D 级计算候选，不代表已验证调控；背景库导出另有筛选后／全量范围选项。', '≥2 non-overlapping sites of one motif; unique target gene IDs. Multiple motifs hitting one gene count once. Level D computational candidates, not validated regulation; background exports have a separate filtered/all scope selector.') }}</p>
           <div class="table-responsive">
             <table class="table table-sm align-middle">
-              <thead><tr><th>TF</th><th>{{ text('家族', 'Family') }}</th><th>{{ text('鉴定', 'Identified') }}</th><th>{{ text('映射状态', 'Mapping') }}</th><th>Motif</th><th>{{ text('靶标数', 'Targets') }}</th><th>{{ text('可测试性', 'Testability') }}</th><th>{{ text('注释 / 诊断', 'Annotation / diagnosis') }}</th></tr></thead>
+              <thead><tr><th>TF</th><th>{{ text('家族', 'Family') }}</th><th>{{ text('鉴定', 'Identified') }}</th><th>{{ text('映射状态', 'Mapping') }}</th><th>Motif</th><th>{{ text('筛选后候选基因', 'Filtered candidate genes') }}</th><th>{{ text('可测试性', 'Testability') }}</th><th>{{ text('注释 / 诊断', 'Annotation / diagnosis') }}</th></tr></thead>
               <tbody><tr v-for="item in catalogueRows" :key="item.id">
                 <td><button class="btn btn-link btn-sm p-0" @click="openCatalogueTF(item.id)">{{ item.name }}</button><small v-if="item.name !== item.id" class="d-block text-muted">{{ item.id }}</small></td>
                 <td>{{ item.family }}</td><td><span class="small">{{ item.status }}</span></td>
                 <td><span class="badge" :class="mappingClass(item.mapping_status)">{{ mappingLabel(item.mapping_status) }}</span></td>
-                <td class="small">{{ (item.motifs ?? []).join(', ') || '—' }}<div v-if="item.motif_count" class="text-muted">{{ item.motif_count }} motif(s)</div></td>
-                <td>{{ item.target_count?.toLocaleString() ?? '—' }}</td>
+                <td class="small"><details v-if="item.motif_count"><summary>{{ item.motif_count }} {{ text('个候选 motif', 'candidate motifs') }}</summary>{{ (item.motifs ?? []).join(', ') }}</details><span v-else>—</span></td>
+                <td>
+                  <b>{{ admittedCount(item.id)?.toLocaleString() ?? (admittedErrors[countKey(item.id)] ? text('查询失败', 'Query failed') : text('计算中…', 'Loading…')) }}</b>
+                  <details class="small text-muted mt-1"><summary>{{ text('原始命中', 'Raw hits') }}</summary>
+                    {{ item.target_count?.toLocaleString() ?? '—' }} {{ text('个去重基因；全部 motif、≥1 位点，未按当前策略筛选。', 'unique genes; all motifs, ≥1 site, before policy filtering.') }}
+                  </details>
+                </td>
                 <td class="small">
                   <span v-if="item.testable_motifs">{{ item.testable_motifs }} testable</span>
                   <span v-if="item.unattainable_motifs" class="text-warning-emphasis"> · {{ item.unattainable_motifs }} untestable</span>
@@ -2088,6 +2207,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+    </div>
     </div>
   </SidebarDrawer>
 </template>

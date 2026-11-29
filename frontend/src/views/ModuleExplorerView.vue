@@ -276,7 +276,13 @@ const showExportEnrich = ref(false)
 const enrichType = computed<'go' | 'kegg'>(() => (tab.value === 'kegg' ? 'kegg' : 'go'))
 const selectedModuleId = computed(() => store.draft.module_detail.select_module as string)
 
+const priorAnalysis = ref<import('../api/client').ModulePriorAnalysis | null>(null)
+const priorSignificantOnly = ref(true)
+const priorRetainedOnly = ref(false)
+const priorMappingFilter = ref('')
+const priorGroupFilter = ref('')
 const priorRows = ref<TfTargetUpstreamRow[]>([])
+const priorGroupOptions = computed(() => [...new Set(priorRows.value.filter(r => (r.shared_group_tfs ?? 1) > 1).map(r => r.motif_group).filter((v): v is string => !!v))])
 const priorGeneCount = ref(0)
 const priorLoading = ref(false)
 const priorError = ref('')
@@ -290,18 +296,39 @@ const priorModuleGenes = computed(() => {
 })
 const priorChecksum = computed(() => store.current?.state.inputs?.tf_target?.sha256 ?? '')
 let priorRequest = 0
-const priorDisplayRows = computed(() => priorRows.value.map((r) => ({
+const priorDisplayRows = computed(() => priorRows.value.filter(r =>
+  (!priorSignificantOnly.value || !priorAnalysis.value?.enrichment_available || ((r.fdr ?? 1) <= 0.05 && (r.fold_enrichment ?? 0) > 1)) &&
+  (!priorRetainedOnly.value || r.tf_in_network) &&
+  (!priorMappingFilter.value || r.mapping_statuses?.includes(priorMappingFilter.value)) &&
+  (!priorGroupFilter.value || r.motif_group === priorGroupFilter.value)
+).map(r => ({
   ...r,
   best_p: r.best_p == null ? '—' : r.best_p.toExponential(2),
+  fdr: r.fdr == null ? '—' : r.fdr.toExponential(2),
+  enrichment_p: r.enrichment_p == null ? '—' : r.enrichment_p.toExponential(2),
+  fold_enrichment: r.fold_enrichment == null ? '—' : Number(r.fold_enrichment.toFixed(2)),
+  expected_targets: r.expected_targets == null ? '—' : Number(r.expected_targets.toFixed(2)),
+  mapping: r.mapping_statuses?.map(status => ({ strict_rbh: 'Strict RBH', dbd_calibrated: 'Calibrated DBD', dbd_exploratory: 'Exploratory DBD', dbd_ambiguous: 'Ambiguous DBD' }[status] || status)).join(' / ') || text('未知（旧库）', 'Unknown (legacy)'),
+  tf_retained: r.tf_in_network ? text('建网保留', 'Retained in network') : text('未在建网基因中', 'Outside network genes'),
+  module_correlation: r.module_correlation == null ? '—' : Number(r.module_correlation.toFixed(3)),
+  shared_group_tfs: r.shared_group_tfs ?? '—',
   evidence_levels: r.evidence_levels || '—',
 })))
+
 async function loadPriorData() {
   const request = ++priorRequest
   priorError.value = ''
   priorRows.value = []
+  priorAnalysis.value = null
   priorGeneCount.value = 0
+  priorGroupFilter.value = ''
   if (!store.id || !selectedModuleId.value) {
     priorLoading.value = false
+    return
+  }
+  if (!store.currentResult('network')) {
+    priorLoading.value = store.saving || store.draftDirty
+    if (!priorLoading.value) priorError.value = text('网络结果未计算或已过期，请重新运行网络分析。', 'Network results are missing or stale; rerun network analysis.')
     return
   }
   if (!priorModuleGenes.value.length) {
@@ -313,8 +340,13 @@ async function loadPriorData() {
   const genes = [...priorModuleGenes.value]
   priorLoading.value = true
   try {
-    const result = await getTfTargetUpstream(projectId, genes)
+    const result = await getTfTargetUpstream(projectId, genes, selectedModuleId.value)
     if (request !== priorRequest) return
+    if (!store.currentResult('module_trait')) {
+      result.correlation_available = false
+      result.rows.forEach(row => { row.module_correlation = null })
+    }
+    priorAnalysis.value = result
     priorRows.value = result.rows
     priorGeneCount.value = result.gene_count
   } catch (e) {
@@ -323,7 +355,7 @@ async function loadPriorData() {
     if (request === priorRequest) priorLoading.value = false
   }
 }
-watch([tab, priorModuleGenes, () => store.id, priorChecksum], ([t]) => {
+watch([tab, priorModuleGenes, () => store.id, priorChecksum, () => store.currentResult('network'), () => store.currentResult('module_trait'), () => store.saving, () => store.draftDirty], ([t]) => {
   if (t === 'prior') void loadPriorData()
   else {
     priorRequest++
@@ -626,7 +658,7 @@ const termHeatOption = computed<EChartsOption>(() => {
           <button v-for="tk in (['detail', 'network', 'priority', 'annotation', 'go', 'kegg', 'prior'] as Tab[])" :key="tk"
             class="nav-link text-start" :class="{ active: tab === tk }" @click="tab = tk">
             <i class="bi me-1" :class="{ detail: 'bi-grid-1x2', network: 'bi-diagram-3', priority: 'bi-trophy', annotation: 'bi-tags', go: 'bi-circle', kegg: 'bi-diagram-2', prior: 'bi-arrow-up-right-circle' }[tk]"></i>
-            {{ text({ detail: '模块详情', network: '模块内网络（Hub）', priority: '候选优先级', annotation: '基因注释', go: 'GO 富集', kegg: 'KEGG 富集', prior: '上游 TF（ReguTrace）' }[tk]!, { detail: 'Module detail', network: 'Intra-module (hub)', priority: 'Candidate priority', annotation: 'Annotation', go: 'GO', kegg: 'KEGG', prior: 'Upstream TFs (ReguTrace)' }[tk]!) }}
+            {{ text({ detail: '模块详情', network: '模块内网络（Hub）', priority: '候选优先级', annotation: '基因注释', go: 'GO 富集', kegg: 'KEGG 富集', prior: '候选 TF（ReguTrace）' }[tk]!, { detail: 'Module detail', network: 'Intra-module (hub)', priority: 'Candidate priority', annotation: 'Annotation', go: 'GO', kegg: 'KEGG', prior: 'Candidate TFs (ReguTrace)' }[tk]!) }}
           </button>
         </div>
         <hr class="my-1" />
@@ -974,7 +1006,7 @@ const termHeatOption = computed<EChartsOption>(() => {
     <template v-else-if="tab === 'prior'">
       <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
         <div>
-          <h6 class="mb-1">{{ text('模块上游 TF（ReguTrace prior）', 'Upstream TFs for this module (ReguTrace prior)') }}</h6>
+          <h6 class="mb-1">{{ text('模块候选 TF（motif 支持与富集）', 'Module candidate TFs (motif support and enrichment)') }}</h6>
           <div class="small text-muted">
             {{ text('只查询当前模块基因；prior 来自 Data Import，独立于 WGCNA worker。', 'Queries only the current module genes; the prior comes from Data Import and is independent of the WGCNA worker.') }}
             <span v-if="selectedModuleId">· {{ selectedModuleId }} · {{ priorGeneCount.toLocaleString() }} {{ text('个基因', 'genes') }}</span>
@@ -982,17 +1014,60 @@ const termHeatOption = computed<EChartsOption>(() => {
         </div>
         <span v-if="priorLoading" class="spinner-border spinner-border-sm ms-auto"></span>
       </div>
+      <div v-if="priorAnalysis" class="small text-muted mb-2">
+        {{ text('有效模块基因 / 模块全部基因', 'Covered / requested module genes') }}: {{ priorAnalysis.gene_count }} / {{ priorAnalysis.requested_gene_count }} ·
+        {{ text('已扫描启动子 / 建网基因', 'Scanned promoters / network genes') }}: {{ priorAnalysis.universe_size }} / {{ priorAnalysis.requested_universe_size }} ·
+        {{ priorAnalysis.enrichment_available ? text('BH 检验 TF 数（含模块零命中）', 'TF tests for BH (including zero overlaps)') : text('具有背景命中的 TF 数', 'TFs with background targets') }}: {{ priorAnalysis.tested_tfs }}
+        <div>{{ text('Fisher 单侧富集，背景为建网基因与已扫描启动子的交集；不是因果调控检验。相同 PWM 组不是独立证据。kME 是 TF 表达与当前模块 eigengene 的相关性，不表示激活或抑制。', 'One-sided Fisher enrichment against network genes intersected with scanned promoters; not causal regulation. Shared PWM groups are not independent evidence. kME is TF expression correlation with this module eigengene, not activation or repression.') }}</div>
+        <div v-if="!priorAnalysis.enrichment_available">{{ text('旧库缺少已扫描启动子背景：仅展示候选计数，不计算富集和 FDR。请重新导出调控背景 DB。', 'This legacy prior lacks a scanned-promoter universe: counts only, no enrichment or FDR. Re-export a regulatory background DB.') }}</div>
+        <div v-if="!priorAnalysis.correlation_available">{{ text('模块性状结果未计算或已过期：kME 不可用。未保留在建网基因中不等于没有表达。', 'Current module-trait results unavailable: kME not computed. Outside the network does not mean unexpressed.') }}</div>
+        <details class="mt-1"><summary>{{ text('背景库与分析口径', 'Background provenance and limitations') }}</summary>
+          <div v-for="(value,key) in priorAnalysis.provenance" :key="key">{{ key }}: {{ value }}</div>
+          <div v-for="warning in priorAnalysis.warnings" :key="warning">{{ warning }}</div>
+        </details>
+      </div>
+      <div class="d-flex flex-wrap gap-3 align-items-center mb-2" v-if="priorAnalysis">
+        <label><input type="checkbox" v-model="priorSignificantOnly" :disabled="!priorAnalysis.enrichment_available" /> {{ text('仅富集 FDR ≤0.05 且倍数 >1', 'Only enriched: FDR ≤0.05 and fold >1') }}</label>
+        <label><input type="checkbox" v-model="priorRetainedOnly" /> {{ text('仅建网保留的 TF', 'Only TFs retained in network') }}</label>
+        <select v-model="priorMappingFilter" class="form-select form-select-sm" style="width: auto" :aria-label="text('映射证据筛选', 'Mapping evidence filter')">
+          <option value="">{{ text('全部映射证据', 'All mapping evidence') }}</option><option value="strict_rbh">Strict RBH</option><option value="dbd_calibrated">Calibrated DBD</option><option value="dbd_exploratory">Exploratory DBD</option>
+        </select>
+        <select v-model="priorGroupFilter" class="form-select form-select-sm" style="width: auto" :aria-label="text('共享 PWM 组', 'Shared PWM group')"><option value="">{{ text('全部 PWM 组', 'All PWM groups') }}</option><option v-for="group in priorGroupOptions" :key="group" :value="group">{{ group }}</option></select>
+      </div>
       <div v-if="priorError" class="alert alert-warning small">{{ priorError }}</div>
-      <SimpleTable v-else-if="priorDisplayRows.length" :columns="[
+      <template v-else-if="priorDisplayRows.length">
+        <SimpleTable :columns="[
+          { key: 'tf_id', label: 'TF' },
+          { key: 'module_targets', label: text('模块候选数', 'Module hits') },
+          { key: 'fold_enrichment', label: text('富集倍数', 'Fold') },
+          { key: 'fdr', label: 'FDR (BH)' },
+          { key: 'mapping', label: text('映射证据', 'Mapping') },
+          { key: 'module_correlation', label: 'TF–module kME' },
+          { key: 'tf_retained', label: text('建网状态', 'Network status') },
+          { key: 'shared_group_tfs', label: text('同 PWM 组 TF 数', 'Shared TFs') },
+        ]" :rows="priorDisplayRows" scroll-height="560px" :filename="'module_tf_candidates_' + (selectedModuleId || 'module')" />
+        <details class="mt-2"><summary>{{ text('完整证据表与导出（背景数、期望数、位点和来源）', 'Full evidence and export (background, expectation, sites and provenance)') }}</summary>
+      <SimpleTable  :columns="[
         { key: 'tf_id', label: 'TF ID' },
         { key: 'tf_symbol', label: 'TF symbol' },
         { key: 'module_targets', label: text('模块内 target 数', 'Module targets') },
-        { key: 'n_sites', label: text('位点数', 'Sites') },
+        { key: 'background_targets', label: text('背景命中基因', 'Background targets') },
+        { key: 'expected_targets', label: text('模块期望数', 'Expected targets') },
+        { key: 'fold_enrichment', label: text('富集倍数', 'Fold enrichment') },
+        { key: 'fdr', label: 'FDR (BH)' },
+        { key: 'mapping', label: text('映射证据', 'Mapping evidence') },
+        { key: 'tf_retained', label: text('TF 表达可用性', 'TF availability') },
+        { key: 'module_correlation', label: 'TF–module kME' },
+        { key: 'motif_group', label: text('PWM 组', 'PWM group') },
+        { key: 'shared_group_tfs', label: text('同 PWM 组 TF 数', 'TFs in PWM group') },
+        { key: 'n_sites', label: text('位点数（跨 motif 汇总）', 'Sites (summed across motifs)') },
         { key: 'best_p', label: 'best p' },
         { key: 'evidence_levels', label: text('证据级别', 'Evidence levels') },
-      ]" :rows="priorDisplayRows" scroll-height="560px" :filename="'tf_target_upstream_' + (selectedModuleId || 'module')" />
-      <p v-else class="text-muted small">
-        {{ text('没有匹配结果。请确认 Data Import 已导入 TF–target prior，且模块基因 ID 与 prior 的 target_id 一致。', 'No matching rows. Confirm a TF–target prior was imported in Data Import and module gene IDs match prior target_id values.') }}
+      ]" :rows="priorDisplayRows" scroll-height="560px" :filename="'tf_target_full_evidence_' + (selectedModuleId || 'module')" />
+        </details>
+      </template>
+      <p v-else-if="!priorLoading" class="text-muted small">
+        {{ text('当前条件下没有候选。可关闭富集/表达筛选查看全部；检查背景库覆盖和基因 ID。不显著不等于没有调控。', 'No candidates under these filters. Disable enrichment/availability filters to inspect all; check background coverage and gene IDs. Lack of significance does not prove absence of regulation.') }}
       </p>
     </template>
 
