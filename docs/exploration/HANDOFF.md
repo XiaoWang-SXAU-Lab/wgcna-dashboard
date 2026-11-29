@@ -1,3 +1,58 @@
+## 2026-11-30 办公室接续入口
+
+用户已授权提交与推送。功能基线：dashboard `24a1491`（explore/project-copilot），ReguTrace `d1fb27f`（main），worker `10ae0be`（explore/project-copilot）。本记录所在 docs 提交在功能提交之后；最终远端 HEAD 及推送结果见同步盘 STATE 顶部。
+
+先读 [OFFICE-HANDOFF-2026-11-30.md](OFFICE-HANDOFF-2026-11-30.md)：含准确验证、保留的临时文件、办公室 ff-only 更新命令、Mac 构建要求、真实 HF1 验收，以及尚未实现的 TF→模块内靶基因钻取。开发/QA 服务已停止，勿把本机合成验收当作生物学验证。下方为历史记录，未提交/overlapping 口径已被新提交替代。
+
+## 2026-11-30 Module Explorer 候选 TF 分析完成（未提交）
+
+- 用户授权落实审阅建议。UI 和 filtered DB 已统一同 motif ≥2 非重叠位点：inclusive interval、earliest-finish、正反链同位置只计一次；不跨 motif 凑门槛。full DB 保留单点候选。旧 DB 不改写，需要新版重新运行/导出以应用新门槛。
+- ReguTrace 新增只读 module-prior JSON 查询：U=当前建网基因∩DB 已扫描启动子，M=当前模块∩U；独立返回覆盖分母。单侧 Fisher/hypergeometric、BH 包含背景有靶标但模块零命中的 TF，显示筛选在校正之后，按 FDR/富集倍数排序。无 promoter 表的旧库仅给计数、禁用富集。修复公共超几何函数密集参数无符号减法下溢及概率首项下溢，已加数值回归。
+- 映射状态、相同已选 PWM hash 集合分组及共享 TF 数带入；不是生物学独立性校正。前端可按证据/共享组/建网保留状态筛选，默认 FDR≤0.05 且 fold>1。主表精简，完整计数/位点/来源表折叠。
+- 后端按模块名从当前已提交 network 推导模块与背景，忽略客户端替换基因列表。拒绝忙/过期网络及查询期间 prior/执行变化。TF 建网保留状态单独显示；只有有效 module_trait 的 signed kME 才展示；缺失/过期不推断为无表达，相关正负不当作激活抑制。
+- 验证：Rust workspace 144 tests PASS；Go ReguTrace/API 全部 PASS（设置真实新 sidecar，包含导入/模块查询/无表达证据/stale network 检查）。发现既有 manager E2E 两位点 fixture 隐含 uniform 而默认已 empirical，显式固定该 fixture 为 uniform 后通过，未改产品默认。vue-tsc/Vite 与 diff --check PASS（保留 bundle size/LF-CRLF 提示）。
+- 独立合成 QA：真实 CLI 生成 filtered schema-v3 DB并 validate-db，通过实际 HTTP导入项目、模块查询和浏览器验收；N=20/21、模块=2/3、TF1 overlap=2、fold=10、FDR=0.005263、kME=0.8。证据筛选、blue/grey切换清旧结果、完整表展开正常，console error/warn 空。假 worker 仅产生合成网络 fixture，不能当作真实 WGCNA/生物学准确率证据。
+- 最新隔离 Windows 构建 runs/20261130-005605-25f18c，含四 pack/HMMER/BLAST/R；新 EXE SHA256 489C93366524C93BE83D43A5B669B2752DAB0B6DDC42EF6FDB6E8510DFB27921。启动/API/两工具 manifest通过，QA 服务已停止；用户旧版 GUI 与原数据保留。未生成安装器、未发布。
+- 精确文件/方法说明见 docs/exploration/REGUTRACE-MODULE-PRIOR.md。下一步：用新导出的 HF1 DB导入真实表达项目，检查实际覆盖、广谱与特异 TF 排名、共享组、缺失表达及不同模块；实验真值/生物学准确率未验证。探索性富集未校正启动子长度/组成和共享 motif 依赖。
+- 仓库：dashboard explore/project-copilot@091b259 WIP（新增 project_module_prior.go、independent_sites.go/test、模块文档，修改 API/client/ModuleExplorer/位点查询及测试，保留已有页面改版）；regutrace main@11cc7a3 WIP（新增 module_prior.rs，修改 main/enrich/background/tests/README）；worker explore/project-copilot@10ae0be 干净。未 commit/push/切分支，遗留 frontend/_tmp 文件未动。机器 QA目录记录于本机 _rsWGCNA-local/module-prior-qa-latest.txt。
+## 2026-11-29 更正：供 rsWGCNA 导入的筛选后/全量 DB
+
+- 用户明确需要整个调控背景 .db，非单 TF CSV。已移除误加的 CSV 导出控件；顶部 DB 导出加入 filtered（默认）/all 选择，API 同步默认 filtered。
+- ReguTrace background 新增 --min-sites（CLI 默认 1，范围 1..10）。filtered 导出传 2 + --site-count overlapping，匹配页面当前扫描位点门槛（可能重叠，不声称独立）；all 保留原有 independent/1 口径。pairs 仍由 best 构建，保留三种 motif policy。
+- 过滤在 motif_target 层执行，避免 all/best/reps 下游重建回流；pairs、catalogue target_count、meta.counts 一起重建，meta.target_admission 记录阈值、计数方式、范围。schema v3 不变。
+- 两种范围使用不同且唯一的 .db 文件名，验证通过才发布，不删除旧导出。原始扫描不变。
+- 验证：Rust workspace 143 tests PASS（扩展现有 CLI 集成用例：同 motif 两位点保留，两个不同 motif 各一位点不能凑数；filtered DB validate-db PASS；rsWGCNA 使用的 prior CLI 对 G1/G2 仅返回已保留 G1）。Go ReguTrace/API tests PASS；vue-tsc/Vite PASS；diff --check PASS。尚未执行真实 HF1 大库 filtered 导出/GUI 导入验收。
+- 最新 Windows 隔离构建 runs/20261129-232320-c61e25（含四 pack、HMMER/BLAST/R），health 和两工具 manifest 状态 ok；smoke 进程已停止，用户旧版 GUI 保留。EXE SHA256 0A0416982005C1FD98BBF8497575E202398D4D872D334527AAA094D37B73A0E8。
+- 修改 dashboard 后端 background_v3.go/API export、client URL、Toolkit 页面、TFProfile（撤 CSV），ReguTrace background.rs/tests/README。dashboard 091b259 WIP、regutrace 11cc7a3 WIP、worker 10ae0be 干净；均未提交/推送。
+## 2026-11-29 Windows 本机预览重新编译完成
+
+- 隔离构建 runs/20261129-222121-cac10c，包含当前未提交的 ReguTrace UI/筛选计数/CSV 导出改动。dashboard 091b259 WIP、worker 10ae0be 干净、regutrace 11cc7a3 干净（本地 ahead 1）；未提交或推送。
+- worker/ReguTrace release、vue-tsc/Vite、Go release 全部通过。包含四个参考 pack、HMMER 3.3.2、BLAST+ 2.17.0、R 4.5.1 及许可证/工具源码。
+- 新主程序独立 smoke 目录启动，health ok、四 pack 可见、两工具 manifest 状态均 ok。测试进程已停止。包内 R igraph/svglite 检查及 PNG 绘图通过（R 启动有 locale 警告）。原生 GUI 用户验收待做；未生成安装器、未复制同步盘。
+- 主 EXE SHA256：2A4B688B43807C9D2B4061D46607C156D33E7D42347F9048D4F61322840D441B。准确本机运行位置见 latest-app.txt。
+## 2026-11-29 候选靶标计数与 CSV 导出统一
+
+- 19,178 是全 motif ≥1 位点的去重靶基因并集，不是重复位点行数。真实任务 Fta_1G0002780：all/1=19,178，all/2=9,987，best/1=6,922，best/2=1,237。
+- TF 目录主列改为当前 motif policy + 同一 motif ≥2 位点的候选基因计数，复用详情 targets API，按可见页加载并缓存、限制并发。原始数折叠，motif IDs 折叠为数量，明确去重、D 级候选及筛选口径。概览入口不再称为可信度/靶标最多排名；详情原始数也折叠。
+- TF 详情新增靶标 CSV 导出：默认当前筛选条件下的所有分页结果，可显式选择本 TF 全量（all、≥1 位点、不应用列表筛选，保留 run admission mode）。每基因一行，CSV 带 scope/policy/filter/evidence_level；切 TF 时恢复默认 filtered。背景 SQLite 契约未改。
+- 验证：pnpm build PASS；真实浏览器目录主数 1,237，原始数默认折叠；默认导出 1,237 行/1,237 唯一 target，全量导出 19,178 行/19,178 唯一 target；console error/warn 空；diff --check PASS。没有重启后端或重跑扫描。
+- 修改：ToolkitRegutraceView.vue、RegutraceTFProfile.vue，保留此前 regutrace.css WIP；未提交、未推送。注意 ≥2 仍是位点行门槛，不声称非重叠或生物学验证。
+## 2026-11-29 开发服务工具路径修复
+
+- 用户实跑失败于 TF identification：hmmsearch program not found。原因是 Codex 的 go run 开发服务仅配置 sidecar，未配置 HMMER/BLAST；不是输入 ID 错误。
+- 已用本机现有 dist-windows/tools 下的 HMMER 3.3.2、BLAST+ 2.17.0 显式设置 WGCNA_HMMERSEARCH/WGCNA_BLASTP 并重启服务，两工具版本命令通过。
+- Manager 的任务仅驻留内存，重启后旧 job 不可查询；使用保留的 genome/GFF/proteins 新建重试任务，未要求用户重新上传。重试已通过 TF identification、motif mapping，进入 scanning unique PWM groups；全量完成尚未确认。
+- 本机 _rsWGCNA-local/start-regutrace-dev.ps1 已保存完整启动环境并检查四个可执行文件。开发启动必须配置工具路径；go run 不会自动发现发行目录 tools。
+- 无算法改动、无提交或推送。
+## 2026-11-29 Codex 接手前端验收
+
+- 已读同步盘 STATE、统一构建交接规则和 FRONTEND-CODEX 交接；本机三仓库状态吻合：dashboard explore/project-copilot@091b259（保留前端 WIP），worker@10ae0be 干净，regutrace main@11cc7a3 干净且 ahead 1。未提交、未推送、未切分支。
+- 本机启动当前源码 Go API + Vite，使用已有 sidecar。启动命令须显式指定 WGCNA_WORKER；默认 Vite 端口可能被 Windows 保留，使用可用替代端口。具体本机进程信息留在本地 takeover 记录。
+- 真实浏览器验证空结果页面、高级设置展开、manual 模式切换；控制台 error/warn 查询为空。
+- 发现 320px 侧栏模式按钮 nowrap 导致 Automatic prediction 被裁掉；regutrace.css 将 rt-segment 改为三行 grid、允许文案换行，浏览器截图确认修复。规则仍限定 rt-page。
+- pnpm build（vue-tsc + Vite）PASS；保留 bundle size 提示。git diff --check PASS（已有 LF/CRLF 提示）。
+- 未验收：真实 summary 的计数和漏斗、site-only/失败结果、主题/窄窗、其他 view 回归。尝试交接里的 HF1 job，服务返回 job not found；不能凭磁盘目录存在判定任务可恢复。
+- 下一步：创建新的小型真实任务或找到含完整任务元数据的可恢复 job，补结果分支验收，再考虑 TF profile 改版。暂不扩其他页面或全站 token。
 ## 2026-11-27 handoff — production UI accepted locally; Phase 6 WIP (NOT accepted)
 
 - ReguTrace production toolkit UI and schema-v3 background export are implemented and locally
