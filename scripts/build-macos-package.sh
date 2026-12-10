@@ -57,11 +57,10 @@ python3 "$dashboard/scripts/bundle-regutrace-assets-macos.py" \
 if [[ -n "${WGCNA_R_FRAMEWORK:-}" ]]; then
   [[ -d "$WGCNA_R_FRAMEWORK" ]] || { echo "R.framework not found: $WGCNA_R_FRAMEWORK" >&2; exit 1; }
   mkdir -p "$bundle/Contents/Frameworks"
-  cp -R "$WGCNA_R_FRAMEWORK" "$bundle/Contents/Frameworks/"
-  framework="$bundle/Contents/Frameworks/$(basename "$WGCNA_R_FRAMEWORK")"
-  # Framework-root symlinks cannot be sealed by codesign; Rscript does not need
-  # them at runtime. Keep the versioned Resources/bin layout intact.
-  find "$framework" -maxdepth 1 -type l -delete
+  framework="$bundle/Contents/Frameworks/R.framework"
+  # Relocate R_HOME into the bundle and drop framework-root symlinks, which
+  # codesign cannot seal. Versions/Current/Resources/bin/Rscript is kept.
+  python3 "$dashboard/scripts/relocate-r-framework-macos.py" "$WGCNA_R_FRAMEWORK" "$framework"
   codesign --force --deep -s - "$framework"
 fi
 
