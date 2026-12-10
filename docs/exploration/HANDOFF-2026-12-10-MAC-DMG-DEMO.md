@@ -6,7 +6,7 @@
 
 | 仓库 | 分支 | 本次提交 | 远端 HEAD（推送前） |
 |---|---|---|---|
-| wgcna-dashboard | `explore/project-copilot` | `743d3aa` build(macos): relocate bundled R.framework into app bundle；本文件所在提交 | `559fb23` |
+| wgcna-dashboard | `explore/project-copilot` | `743d3aa` build(macos): relocate bundled R.framework into app bundle；本文档在其后的 `f94212f` | `559fb23`（推送后为 `f94212f`） |
 | regutrace | `main` | `2af4cd9` Add opt-in Phase 6 testability fallback replay（rebase 到 `d1fb27f` 之上） | `d1fb27f` |
 | rs_WGCNA（worker） | `explore/project-copilot` | 无改动 | `10ae0be` |
 
