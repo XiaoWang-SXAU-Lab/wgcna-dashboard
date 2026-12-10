@@ -1,3 +1,11 @@
+## 2026-12-10 最新接续入口（macOS DMG 与 demo 数据）
+
+先读 [HANDOFF-2026-12-10-MAC-DMG-DEMO.md](HANDOFF-2026-12-10-MAC-DMG-DEMO.md)：含 DMG 路径与 SHA-256、R 重定位修复、未验证项（干净 Mac、CI）、browse 配对状态，以及棉花真实表型+转录组 demo 的候选比较与下一步。
+
+- dashboard `explore/project-copilot`：`743d3aa`（build(macos) R 重定位），远端已推送。
+- ReguTrace `main`：`2af4cd9`（Phase 6 回放脚本，rebase 到 `d1fb27f` 之上），远端已推送。
+- worker `explore/project-copilot`：`10ae0be`，未改。
+
 ## 2026-11-30 办公室接续入口
 
 用户已授权提交与推送。功能基线：dashboard `24a1491`（explore/project-copilot），ReguTrace `d1fb27f`（main），worker `10ae0be`（explore/project-copilot）。本记录所在 docs 提交在功能提交之后；最终远端 HEAD 及推送结果见同步盘 STATE 顶部。
