@@ -118,6 +118,25 @@ questions about the codebase and WGCNA principles via a local vector index.
 
 ---
 
+## Demo dataset
+
+The bundled demo is *Brassica napus* cv. Darmor: rosette-stage leaf-8
+expression and yield-related phenotypes of 60 field-grown plants (De Meyer et
+al., PLoS Comput Biol 2023, doi:10.1371/journal.pcbi.1011161). It contains
+76,808 genes and 54 numeric traits (ratio traits removed; plants 01C and 04G
+excluded). Expression values are the batch-corrected rlog matrix from the
+paper's S1 Data; annotation is built for Darmor-bzh v5 from UniProt and
+Arabidopsis DIAMOND matches, and about 40% of genes have a functional
+description.
+
+Loading the demo sets the filter step to `normalized_count` with `raw`
+normalization, so the rlog values are used as-is. Changing those settings
+requires re-running the filter step.
+
+Results are tied to the worker binary that produced them. After the worker is
+rebuilt, steps that ran with the previous engine are marked stale and must be
+re-run.
+
 ## Project structure
 
 ```

@@ -1,3 +1,7 @@
+## 2026-12-11 最新接续入口（安全修复、油菜 demo、module–trait 修复）
+
+先读 [HANDOFF-2026-12-11-FIXES.md](HANDOFF-2026-12-11-FIXES.md)：提交号、改动范围、验证结果、8k 与 18k 的比较、已知问题与回家后的操作步骤。
+
 ## 2026-12-10 最新接续入口（macOS DMG 与 demo 数据）
 
 先读 [HANDOFF-2026-12-10-MAC-DMG-DEMO.md](HANDOFF-2026-12-10-MAC-DMG-DEMO.md)：含 DMG 路径与 SHA-256、R 重定位修复、未验证项（干净 Mac、CI）、browse 配对状态，以及棉花真实表型+转录组 demo 的候选比较与下一步。

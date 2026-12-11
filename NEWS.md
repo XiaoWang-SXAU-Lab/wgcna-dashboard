@@ -3,6 +3,63 @@
 All notable changes to the wgcna-dashboard are documented in this file. The
 format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-11
+
+### Security
+
+- AI assistant: `job_id` is validated as lowercase hex before it is joined to a
+  filesystem path. A crafted request could previously read files outside the
+  jobs directory and send them to the configured LLM provider.
+- AI assistant: model output is sanitized with DOMPurify before it is rendered
+  as HTML, closing an XSS path through the chat panel.
+- Legacy API: state-changing requests from other sites are rejected (CSRF-style
+  guard). Requests without browser headers, such as CLI tools and plugins, are
+  unaffected.
+- Legacy uploads are capped at 1 GiB and temporary multipart files are removed.
+- Job and plot temporary files are private (0700 directories, 0600 files), and
+  the default jobs directory moved from the shared temp directory to the user
+  cache directory. Jobs created under the old location are not listed.
+
+### Changed
+
+- Bundled demo replaced with *Brassica napus* cv. Darmor (60 plants, 54
+  traits, 76,808 genes). Loading it sets the filter to `normalized_count` /
+  `raw`, because the matrix is already batch-corrected rlog.
+- Project imports of `expr` and `trait` are checked for structure before they
+  are committed: header, column counts, duplicate gene or sample names, and
+  finite numeric values. A failed check removes the copied file.
+- A project opened on one machine is refused on another while its owner record
+  is fresh (30 minutes without a commit). This protects projects kept on
+  synced folders, where OS file locks do not apply across machines.
+- Shutdown cancels running jobs and ReguTrace scans. Cancelling a step kills its
+  whole process group, so helper processes (hmmsearch, blastp, Rscript children)
+  do not keep running.
+- R plot rendering has a 180-second timeout. Errors return a short message;
+  R console output is written to the server log.
+
+### Fixed
+
+- Starting a second step for the same job returns 409 instead of running two
+  workers on the same files. Overview clustering endpoints apply the same check.
+- A report snapshot with `params.json` set to `null` no longer panics.
+- The chat panel stays visible when a project is open.
+- Demo description on the Data Import page describes the bundled dataset.
+- Frontend `loadDemo` ignores responses that arrive after the user has switched
+  projects; `run()` errors are shown instead of raised as unhandled rejections.
+- Worker results depend on the worker binary. After rebuilding the worker,
+  steps run with the previous engine are marked stale, and the UI reports
+  `engine changed` for dependent steps until they are re-run.
+
+### Known issues
+
+- Network step with 18,000 genes is memory-bound (about 16 GB peak on a
+  16 GB machine) and roughly 14 times slower than with 8,000 genes. The demo
+  default is 8,000.
+- Other steps still write non-finite numbers as JSON `null` in some outputs,
+  which Go decodes as 0. Only module–trait results are guarded so far.
+
+---
+
 ## [Unreleased] — 2026-11-17
 
 ### Added

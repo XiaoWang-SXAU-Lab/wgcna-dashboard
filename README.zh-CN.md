@@ -103,6 +103,20 @@ Rust worker (rs-wgcna-worker --job-dir --step)
 
 ---
 
+## 演示数据
+
+内置演示数据为甘蓝型油菜 Darmor 田间单株叶片表达与产量相关表型（De Meyer et al.,
+PLoS Comput Biol 2023，doi:10.1371/journal.pcbi.1011161）。共 60 株，76,808 个
+基因，54 个数值性状（已去掉比例型性状；排除了 01C 和 04G）。表达值为论文 S1 Data
+中经批次校正的 rlog 矩阵；注释基于 Darmor-bzh v5，由 UniProt 与拟南芥 DIAMOND 比对
+生成，约 40% 的基因有功能描述。
+
+加载演示数据后，过滤步骤会自动设为 `normalized_count`，标准化为 `raw`，即 rlog
+值直接使用。修改这些设置需要重新运行过滤步骤。
+
+分析结果与生成它的 worker 程序绑定。重新编译 worker 后，用旧引擎运行的步骤会被标记为
+过期，需要重新运行。
+
 ## 目录
 
 ```
