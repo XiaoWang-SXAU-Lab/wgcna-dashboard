@@ -114,7 +114,7 @@ async function excludeSelected() {
           <button class="btn btn-sm btn-primary flex-fill" :disabled="store.busy || demoLoading" @click="loadDemo">{{ text('加载演示数据', 'Load demo data') }}</button>
           <a class="btn btn-sm btn-outline-secondary flex-fill" href="/api/demo/download" download :title="text('下载演示数据', 'Download demo data')"><i class="bi bi-download"></i></a>
         </div>
-        <div class="small text-muted mt-1">{{ text('拟南芥热胁迫转录记忆（GSE162434），导入表达矩阵、表型与注释。', 'Arabidopsis heat-stress memory (GSE162434): imports expression, trait and annotation.') }}</div>
+        <div class="small text-muted mt-1">{{ text('甘蓝型油菜 Darmor 田间单株叶片表达与产量表型（PLoS Comput Biol 2023），导入表达矩阵、表型与注释。', 'Brassica napus cv. Darmor field leaf expression and yield phenotypes (PLoS Comput Biol 2023): imports expression, trait and annotation.') }}</div>
       </div>
       <fieldset :disabled="store.busy" class="vstack gap-3">
         <label v-for="[role, label] in roles" :key="role" class="small">{{ label }} <i v-if="store.current.state.inputs[role]" class="bi bi-check-circle text-success"></i>
