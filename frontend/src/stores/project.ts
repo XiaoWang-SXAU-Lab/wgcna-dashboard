@@ -126,10 +126,20 @@ export const useProjectStore = defineStore('project', () => {
     }
   }
   async function loadDemo() {
-    await flush()
-    stateGen++
-    current.value = await projectRequest<ProjectResponse>(`/${id.value}/demo`, 'POST')
-    stateGen++ // landing
+    uploading.value += 1
+    try {
+      await flush()
+      const sess = sessionGen
+      const pid = id.value
+      const ver = ++stateGen
+      const resp = await projectRequest<ProjectResponse>(`/${pid}/demo`, 'POST')
+      // The user may have switched or closed projects while the import ran.
+      if (sess !== sessionGen || pid !== id.value || ver !== stateGen) return
+      current.value = resp
+      stateGen++ // landing
+    } finally {
+      uploading.value -= 1
+    }
   }
   async function refresh() {
     if (!id.value || dirty.value || saving.value) return
@@ -152,6 +162,9 @@ export const useProjectStore = defineStore('project', () => {
       await flush()
       current.value = await projectRequest<ProjectResponse>(`/${id.value}/steps/${step}/run`, 'POST', { threads: ui.value.threads, revision: current.value!.state.revision })
       stateGen++ // landing: invalidate any read issued during this run's POST
+    } catch (e) {
+      // Callers invoke run() from bare event handlers; surface the failure instead of an unhandled rejection.
+      error.value = e instanceof Error ? e.message : String(e)
     } finally { working.value = false }
   }
   async function cancel() { stateGen++; await projectRequest(`/${id.value}/cancel`, 'POST'); stateGen++ }

@@ -3,18 +3,51 @@
 package plot
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/XiaoWang-SXAU-Lab/wgcna-dashboard/internal/enrich"
 	"github.com/XiaoWang-SXAU-Lab/wgcna-dashboard/internal/subproc"
 )
+
+// rPlotTimeout bounds one R render. Without it a hung or very large layout
+// blocks the request goroutine forever and prevents the server from shutting down.
+const rPlotTimeout = 180 * time.Second
+
+var (
+	errRPlotTimeout = errors.New("R plot timed out")
+	errRPlotFailed  = errors.New("R plot failed")
+)
+
+// runR runs Rscript with a timeout. The R console output is logged, not returned,
+// so server paths and data file names do not reach the browser.
+func runR(rs string, args []string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), rPlotTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, rs, args...)
+	subproc.HideWindow(cmd)
+	cmd.Env = plotEnv(rs)
+	cmd.WaitDelay = 5 * time.Second
+	b, err := cmd.CombinedOutput()
+	if err == nil {
+		return b, nil
+	}
+	log.Printf("R plot failed: %v: %s", err, string(b))
+	if ctx.Err() == context.DeadlineExceeded {
+		return b, errRPlotTimeout
+	}
+	return b, errRPlotFailed
+}
 
 // findRscript resolves the Rscript executable: an explicit WGCNA_RSCRIPT env
 // var wins, then a bundled R next to the executable, then PATH.
@@ -325,12 +358,9 @@ func RenderEnrich(results []enrich.Result, mode string, params PlotParams) (stri
 	out := filepath.Join(dir, "enrich."+mode)
 	args := []string{filepath.Join(dir, "render.R"), "--json", filepath.Join(dir, "enrich.json"), "--mode", mode, "--out", out}
 	args = append(args, params.rArgs()...)
-	cmd := exec.Command(rs, args...)
-	subproc.HideWindow(cmd)
-	cmd.Env = plotEnv(rs)
-	if b, err := cmd.CombinedOutput(); err != nil {
+	if _, err := runR(rs, args); err != nil {
 		cleanup()
-		return "", "", fmt.Errorf("R plot failed: %v: %s", err, string(b))
+		return "", "", err
 	}
 
 	ctype := "image/png"
@@ -364,12 +394,9 @@ func RenderSampleTree(data []byte, mode string, params PlotParams) (string, stri
 	out := filepath.Join(dir, "sample_tree."+mode)
 	args := []string{filepath.Join(dir, "render.R"), "--json", filepath.Join(dir, "data.json"), "--mode", mode, "--out", out}
 	args = append(args, params.rArgs()...)
-	cmd := exec.Command(rs, args...)
-	subproc.HideWindow(cmd)
-	cmd.Env = plotEnv(rs)
-	if b, err := cmd.CombinedOutput(); err != nil {
+	if _, err := runR(rs, args); err != nil {
 		cleanup()
-		return "", "", fmt.Errorf("R plot failed: %v: %s", err, string(b))
+		return "", "", err
 	}
 
 	ctype := "image/png"
@@ -402,12 +429,9 @@ func RenderEnrichHeatmap(data []byte, mode string, params PlotParams) (string, s
 	out := filepath.Join(dir, "enrich_heatmap."+mode)
 	args := []string{filepath.Join(dir, "render.R"), "--json", filepath.Join(dir, "data.json"), "--mode", mode, "--out", out}
 	args = append(args, params.rArgs()...)
-	cmd := exec.Command(rs, args...)
-	subproc.HideWindow(cmd)
-	cmd.Env = plotEnv(rs)
-	if b, err := cmd.CombinedOutput(); err != nil {
+	if _, err := runR(rs, args); err != nil {
 		cleanup()
-		return "", "", fmt.Errorf("R plot failed: %v: %s", err, string(b))
+		return "", "", err
 	}
 
 	ctype := "image/png"
@@ -452,12 +476,9 @@ func renderRWithData(script, data []byte, dataName, outBase, mode string, params
 	out := filepath.Join(dir, outBase+"."+mode)
 	args := []string{filepath.Join(dir, "render.R"), "--json", filepath.Join(dir, dataName), "--mode", mode, "--out", out}
 	args = append(args, params.rArgs()...)
-	cmd := exec.Command(rs, args...)
-	subproc.HideWindow(cmd)
-	cmd.Env = plotEnv(rs)
-	if b, err := cmd.CombinedOutput(); err != nil {
+	if _, err := runR(rs, args); err != nil {
 		cleanup()
-		return "", "", fmt.Errorf("R plot failed: %v: %s", err, string(b))
+		return "", "", err
 	}
 
 	ctype := "image/png"
@@ -489,12 +510,9 @@ func renderR(script []byte, args []string, outName, ctype string) (string, strin
 
 	full := append([]string{scriptPath}, args...)
 	full = append(full, "--out", out)
-	cmd := exec.Command(rs, full...)
-	subproc.HideWindow(cmd)
-	cmd.Env = plotEnv(rs)
-	if b, err := cmd.CombinedOutput(); err != nil {
+	if _, err := runR(rs, full); err != nil {
 		cleanup()
-		return "", "", fmt.Errorf("R plot failed: %v: %s", err, string(b))
+		return "", "", err
 	}
 	return out, ctype, nil
 }

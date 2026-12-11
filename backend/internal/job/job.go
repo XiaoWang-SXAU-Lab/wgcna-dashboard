@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -58,7 +59,7 @@ type Manager struct {
 
 // NewManager creates a Manager that runs the Rust worker.
 func NewManager(dir, workerBin string, threads int) *Manager {
-	_ = os.MkdirAll(dir, 0o755)
+	_ = os.MkdirAll(dir, 0o700)
 	return &Manager{
 		dir:       dir,
 		workerBin: workerBin,
@@ -79,6 +80,7 @@ func (m *Manager) PrepareReportDetails(ctx context.Context, id, snapshotDir stri
 
 func (m *Manager) PrepareReportStep(ctx context.Context, id, snapshotDir, step string) error {
 	cmd := exec.CommandContext(ctx, m.workerBin, "--job-dir", snapshotDir, "--step", step, "--threads", fmt.Sprint(m.threadsFor(id)))
+	subproc.Prepare(cmd)
 	subproc.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -91,14 +93,14 @@ func (m *Manager) PrepareReportStep(ctx context.Context, id, snapshotDir, step s
 func (m *Manager) Create(expr []byte, params json.RawMessage, threads int) (string, error) {
 	id := fmt.Sprintf("%d%s", time.Now().UnixMilli(), randHex(6))
 	jobDir := filepath.Join(m.dir, id)
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+	if err := os.MkdirAll(jobDir, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(jobDir, "expr.tsv"), expr, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(jobDir, "expr.tsv"), expr, 0o600); err != nil {
 		return "", err
 	}
 	if len(params) > 0 {
-		_ = os.WriteFile(filepath.Join(jobDir, "params.json"), params, 0o644)
+		_ = os.WriteFile(filepath.Join(jobDir, "params.json"), params, 0o600)
 	}
 
 	j := &Job{ID: id, Status: "idle", CreatedAt: time.Now(), Threads: threads}
@@ -129,7 +131,7 @@ func (m *Manager) threadsFor(id string) int {
 // UploadTrait stores the trait table (needed by the module_trait step onwards).
 func (m *Manager) UploadTrait(id string, trait []byte) error {
 	jobDir := filepath.Join(m.dir, id)
-	return os.WriteFile(filepath.Join(jobDir, "trait.tsv"), trait, 0o644)
+	return os.WriteFile(filepath.Join(jobDir, "trait.tsv"), trait, 0o600)
 }
 
 // StoreMeta writes optional per-job metadata files (sample_info, annotation,
@@ -140,7 +142,7 @@ func (m *Manager) StoreMeta(id string, files map[string][]byte) error {
 		if len(data) == 0 {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(jobDir, name+".tsv"), data, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(jobDir, name+".tsv"), data, 0o600); err != nil {
 			return err
 		}
 	}
@@ -149,7 +151,7 @@ func (m *Manager) StoreMeta(id string, files map[string][]byte) error {
 
 // UpdateParams overwrites the job's params.json (e.g. to exclude outlier samples).
 func (m *Manager) UpdateParams(id string, params json.RawMessage) error {
-	return os.WriteFile(filepath.Join(m.dir, id, "params.json"), params, 0o644)
+	return os.WriteFile(filepath.Join(m.dir, id, "params.json"), params, 0o600)
 }
 
 // RunStep runs a single step (skipping nothing). Callers typically check Done
@@ -159,6 +161,13 @@ func (m *Manager) RunStep(id, step string) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
+	if _, busy := m.cancel[id]; busy {
+		// A second request for the same job must not start a parallel worker
+		// writing the same step files; the running step keeps its cancel handle.
+		m.mu.Unlock()
+		cancel()
+		return
+	}
 	m.cancel[id] = cancel
 	m.updateLocked(id, func(j *Job) {
 		j.Status = "running"
@@ -183,6 +192,7 @@ func (m *Manager) RunStep(id, step string) {
 	}()
 
 	cmd := exec.CommandContext(ctx, m.workerBin, "--job-dir", jobDir, "--step", step, "--threads", fmt.Sprint(m.threadsFor(id)))
+	subproc.Prepare(cmd)
 	subproc.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 
@@ -231,6 +241,11 @@ func (m *Manager) RunAuxStep(id, step string) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
+	if _, busy := m.cancel[id]; busy {
+		m.mu.Unlock()
+		cancel()
+		return
+	}
 	m.cancel[id] = cancel
 	m.updateLocked(id, func(j *Job) {
 		j.Status = "running"
@@ -246,6 +261,7 @@ func (m *Manager) RunAuxStep(id, step string) {
 	}()
 
 	cmd := exec.CommandContext(ctx, m.workerBin, "--job-dir", jobDir, "--step", step, "--threads", fmt.Sprint(m.threadsFor(id)))
+	subproc.Prepare(cmd)
 	subproc.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 
@@ -267,6 +283,23 @@ func (m *Manager) RunAuxStep(id, step string) {
 		m.updateLocked(id, func(j *Job) { j.Status = "done"; j.Progress = nil })
 	}
 	m.mu.Unlock()
+}
+
+// IsRunning reports whether a step is currently executing for the job.
+func (m *Manager) IsRunning(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.cancel[id]
+	return ok
+}
+
+// Shutdown cancels every running step so no worker outlives the server.
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cancel := range m.cancel {
+		cancel()
+	}
 }
 
 // Cancel kills the currently-running step, if any.
@@ -369,6 +402,14 @@ func stepIndex(step string) int {
 		}
 	}
 	return -1
+}
+
+var validIDPattern = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
+
+// ValidID reports whether id has the shape of a job ID (lowercase hex). Use it
+// before joining an ID from a request body into a filesystem path.
+func ValidID(id string) bool {
+	return validIDPattern.MatchString(id)
 }
 
 func randHex(n int) string {

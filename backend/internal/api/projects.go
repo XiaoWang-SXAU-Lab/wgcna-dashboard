@@ -372,6 +372,19 @@ func (h *ProjectHandler) loadDemo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	snap := s.p.Snapshot()
+	draft := map[string]json.RawMessage{}
+	for k, v := range snap.Draft {
+		draft[k] = v
+	}
+	if err = demo.ApplyDefaults(draft); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if _, err = s.p.Save(snap.Revision, draft, snap.UI, snap.Question); err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
 	s.validity = s.p.Validity(h.engine)
 	h.reply(w, s, 200)
 }

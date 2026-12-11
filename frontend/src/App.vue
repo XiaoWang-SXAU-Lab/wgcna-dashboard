@@ -108,7 +108,7 @@ const saveTone = computed(() => project.saving ? 'text-warning' : project.dirty 
   <main class="p-3 p-lg-4">
     <router-view />
   </main>
-  <ChatWidget v-if="!project.current" ref="chatWidget" />
+  <ChatWidget ref="chatWidget" />
   <ProgressOverlay />
   <ProjectRunProgress />
 </template>

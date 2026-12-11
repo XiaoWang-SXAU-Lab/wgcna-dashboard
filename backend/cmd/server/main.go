@@ -10,10 +10,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	webview "github.com/webview/webview_go"
@@ -30,7 +33,12 @@ func main() {
 	workerBin := resolveWorker()
 	jobsDir := os.Getenv("WGCNA_JOBS_DIR")
 	if jobsDir == "" {
-		jobsDir = filepath.Join(os.TempDir(), "wgcna-jobs")
+		// Expression data lives here, so prefer a per-user location over the shared temp dir.
+		if cacheDir, err := os.UserCacheDir(); err == nil {
+			jobsDir = filepath.Join(cacheDir, "rsWGCNA", "jobs")
+		} else {
+			jobsDir = filepath.Join(os.TempDir(), "wgcna-jobs")
+		}
 	}
 
 	configRoot, err := os.UserConfigDir()
@@ -56,7 +64,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("projects: %v", err)
 	}
-	defer projects.Shutdown()
 
 	aiStore, err := ai.NewStore()
 	if err != nil {
@@ -87,7 +94,7 @@ func main() {
 	ln.Close()
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 
-	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: mux}
+	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: api.CrossSiteGuard(mux)}
 	go func() {
 		log.Printf("rsWGCNA listening on %s (worker=%s jobs=%s)", baseURL, workerBin, jobsDir)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -97,9 +104,32 @@ func main() {
 
 	waitReady(baseURL)
 
+	// Stop running workers and scans on exit, whether the window closed or the
+	// process received a signal; otherwise their child processes outlive the app.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			manager.Shutdown()
+			reguManager.Shutdown()
+			projects.Shutdown()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		})
+	}
+	go func() {
+		<-stop
+		shutdown()
+		os.Exit(0)
+	}()
+
 	// headless mode (servers / CI): keep serving without a window
 	if os.Getenv("WGCNA_NO_WEBVIEW") != "" {
-		select {}
+		<-stop
+		shutdown()
+		return
 	}
 
 	startPath := os.Getenv("WGCNA_START_PATH")
@@ -108,7 +138,7 @@ func main() {
 	}
 	openWindow(baseURL + startPath)
 
-	_ = srv.Shutdown(context.Background())
+	shutdown()
 }
 
 func waitReady(baseURL string) {

@@ -1,5 +1,6 @@
-// Package demo bundles the rs-wgcna demo dataset (Arabidopsis HSFA2/HSFA3 heat
-// stress memory, GEO GSE162434) so the dashboard can load it server-side or
+// Package demo bundles the rs-wgcna demo dataset (Brassica napus cv. Darmor
+// field leaf-8 expression and yield phenotypes, PLoS Comput Biol 2023,
+// doi:10.1371/journal.pcbi.1011161) so the dashboard can load it server-side or
 // offer it as a downloadable zip.
 package demo
 
@@ -8,6 +9,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	_ "embed"
+	"encoding/json"
 	"io"
 )
 
@@ -32,7 +34,30 @@ var gene2keggGz []byte
 //go:embed data/README.md.gz
 var readmeGz []byte
 
-// Expr returns the raw expression matrix (gene x sample read counts).
+// ApplyDefaults sets the filter step to match the bundled matrix: its values are
+// already batch-corrected rlog, so they must be used as-is (no second transform).
+// Other filter parameters in the draft are kept.
+func ApplyDefaults(draft map[string]json.RawMessage) error {
+	filter := map[string]any{}
+	if raw, ok := draft["filter"]; ok && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &filter); err != nil {
+			return err
+		}
+	}
+	if filter == nil {
+		filter = map[string]any{}
+	}
+	filter["data_type"] = "normalized_count"
+	filter["normalize_method"] = "raw"
+	b, err := json.Marshal(filter)
+	if err != nil {
+		return err
+	}
+	draft["filter"] = b
+	return nil
+}
+
+// Expr returns the gene x sample expression matrix (batch-corrected rlog values).
 func Expr() ([]byte, error) {
 	return gunzip(exprGz)
 }

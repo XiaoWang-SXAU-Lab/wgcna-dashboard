@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/XiaoWang-SXAU-Lab/wgcna-dashboard/internal/ai"
+	"github.com/XiaoWang-SXAU-Lab/wgcna-dashboard/internal/job"
 )
 
 // AI exposes the AI-navigator endpoints: config management + agentic chat.
@@ -69,6 +70,10 @@ func (a *AI) chat(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.JobID != "" && !job.ValidID(req.JobID) {
+		http.Error(w, "invalid job_id", http.StatusBadRequest)
 		return
 	}
 	flusher, ok := w.(http.Flusher)

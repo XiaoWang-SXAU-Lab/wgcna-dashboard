@@ -136,9 +136,13 @@ func (h *Handler) uploadTrait(w http.ResponseWriter, r *http.Request) {
 // gene2go, gene2kegg.
 func (h *Handler) uploadMeta(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	r.Body = http.MaxBytesReader(w, r.Body, maxLegacyUpload)
 	if err := r.ParseMultipartForm(128 << 20); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	files := map[string][]byte{}
 	for _, name := range []string{"sample_info", "annotation", "gene2go", "gene2kegg"} {
@@ -553,7 +557,7 @@ func (h *Handler) loadDemo(w http.ResponseWriter, r *http.Request) {
 	if threads <= 0 {
 		threads = runtime.NumCPU()
 	}
-	id, err := h.jobs.Create(expr, json.RawMessage(`{"filter":{"normalize_method":"vst"}}`), threads)
+	id, err := h.jobs.Create(expr, json.RawMessage(`{"filter":{"data_type":"normalized_count","normalize_method":"raw"}}`), threads)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -615,6 +619,11 @@ func (h *Handler) runStep(w http.ResponseWriter, r *http.Request) {
 	step := r.PathValue("step")
 	if !validStep(step) {
 		http.Error(w, "unknown step: "+step, http.StatusBadRequest)
+		return
+	}
+	// Params are rewritten before the run starts, so refuse while a worker is reading them.
+	if h.jobs.IsRunning(id) {
+		http.Error(w, "a step is already running for this job", http.StatusConflict)
 		return
 	}
 	if p := r.FormValue("params"); p != "" {
@@ -979,9 +988,17 @@ func qfloat(r *http.Request, key string) float64 {
 	return v
 }
 
+// maxLegacyUpload bounds a whole legacy multipart request; readFile holds the
+// selected part in memory, so the cap protects the process from OOM.
+const maxLegacyUpload = 1 << 30
+
 func readFile(r *http.Request, field string) ([]byte, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, maxLegacyUpload)
 	if err := r.ParseMultipartForm(128 << 20); err != nil {
 		return nil, err
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	file, _, err := r.FormFile(field)
 	if err != nil {

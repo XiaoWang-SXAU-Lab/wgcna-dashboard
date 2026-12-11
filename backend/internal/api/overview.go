@@ -699,6 +699,10 @@ func (h *Handler) runCluster(w http.ResponseWriter, r *http.Request) {
 		kmax = 12
 	}
 	jobDir := filepath.Join(h.jobs.Dir(), id)
+	if h.jobs.IsRunning(id) {
+		http.Error(w, "a step is already running for this job", http.StatusConflict)
+		return
+	}
 	if err := updateParamsField(jobDir, "cluster", map[string]any{
 		"method": method, "k": k, "seed": seed, "kmax": kmax,
 	}); err != nil {
@@ -737,6 +741,10 @@ func (h *Handler) runClusterElbow(w http.ResponseWriter, r *http.Request) {
 		kmax = 12
 	}
 	jobDir := filepath.Join(h.jobs.Dir(), id)
+	if h.jobs.IsRunning(id) {
+		http.Error(w, "a step is already running for this job", http.StatusConflict)
+		return
+	}
 	if err := updateParamsField(jobDir, "cluster", map[string]any{"method": method, "seed": seed, "kmax": kmax}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -762,6 +770,10 @@ func (h *Handler) runOverviewNetwork(w http.ResponseWriter, r *http.Request) {
 	pct := qfloat(r, "percentile")
 	if pct <= 0 || pct > 100 {
 		pct = 10
+	}
+	if h.jobs.IsRunning(id) {
+		http.Error(w, "a step is already running for this job", http.StatusConflict)
+		return
 	}
 	if err := updateParamsField(jobDir, "overview", map[string]any{"edge_percentile": pct}); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

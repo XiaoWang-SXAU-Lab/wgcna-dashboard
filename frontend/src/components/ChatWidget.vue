@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import CatMascot from './CatMascot.vue'
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import {
   applyRegutraceIDMap,
   chatStream,
@@ -18,8 +19,9 @@ const props = defineProps<{ errorCtx?: string }>()
 const store = useWgcnaStore()
 
 function renderMarkdown(text: string): string {
-  const html = marked.parse(text) as string
-  // 引用/文献链接在新标签页打开，避免替换当前工具页面
+  // 模型输出可能含原始 HTML（或被提示注入的项目数据），先净化再渲染
+  const html = DOMPurify.sanitize(marked.parse(text) as string)
+  // 引用/文献链接在新标签页打开，避免替换当前工具页面（在净化之后追加固定属性）
   return html.replace(/<a\s/g, '<a target="_blank" rel="noopener noreferrer" ')
 }
 

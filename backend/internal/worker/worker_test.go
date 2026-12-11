@@ -103,7 +103,10 @@ func TestResolveFindsSidecar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != p {
+	// macOS temp dirs live under /var, a symlink to /private/var; compare resolved paths.
+	wantResolved, _ := filepath.EvalSymlinks(p)
+	gotResolved, _ := filepath.EvalSymlinks(got)
+	if gotResolved != wantResolved {
 		t.Fatalf("got %q, want %q", got, p)
 	}
 }

@@ -333,3 +333,18 @@ func TestCandidateReportNotRun(t *testing.T) {
 		t.Fatalf("expected not-run reason, got %s", rec.Body.String())
 	}
 }
+
+func TestProjectDemoSetsRlogFilterDefaults(t *testing.T) {
+	worker, _ := os.Executable()
+	_, mux := projectHarness(t, worker, t.TempDir())
+	parent := t.TempDir()
+	created := projectJSON(t, mux, "POST", "/api/projects", map[string]string{"parent": parent, "name": "demo"}, 201)
+	loaded := projectJSON(t, mux, "POST", "/api/projects/"+created.State.ID+"/demo", nil, 200)
+	var filter map[string]any
+	if err := json.Unmarshal(loaded.State.Draft["filter"], &filter); err != nil {
+		t.Fatal(err)
+	}
+	if filter["data_type"] != "normalized_count" || filter["normalize_method"] != "raw" {
+		t.Fatalf("demo did not set rlog defaults: %v", filter)
+	}
+}

@@ -319,6 +319,9 @@ func (h *Handler) prepareReportFigures(w http.ResponseWriter, r *http.Request) {
 			var params map[string]any
 			b, _ := os.ReadFile(filepath.Join(snapshot, "params.json"))
 			_ = json.Unmarshal(b, &params)
+			if params == nil {
+				params = map[string]any{}
+			}
 			hub, ok := params["hub"].(map[string]any)
 			if !ok {
 				hub = map[string]any{}

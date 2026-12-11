@@ -798,6 +798,7 @@ func (m *Manager) execute(ctx context.Context, js *jobState, mode string) {
 	}
 	args := m.buildArgs(js, mode)
 	cmd := exec.CommandContext(ctx, m.bin, args...)
+	subproc.Prepare(cmd)
 	subproc.HideWindow(cmd)
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -866,6 +867,7 @@ func (m *Manager) identifyTFs(ctx context.Context, js *jobState) error {
 		args = append(args, "--family-map", familyMap)
 	}
 	cmd := exec.CommandContext(ctx, m.bin, args...)
+	subproc.Prepare(cmd)
 	subproc.HideWindow(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -1156,6 +1158,17 @@ func (m *Manager) Get(id string) (Job, bool) {
 }
 
 // Cancel stops a running job.
+// Shutdown cancels every running ReguTrace job so no scan outlives the server.
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, js := range m.jobs {
+		if js.cancel != nil {
+			js.cancel()
+		}
+	}
+}
+
 func (m *Manager) Cancel(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

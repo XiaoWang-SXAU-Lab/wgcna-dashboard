@@ -134,6 +134,10 @@ func acquire(root string) (*Project, error) {
 		f.Close()
 		return nil, fmt.Errorf("project already open or cannot lock: %w", err)
 	}
+	if err = claimOwner(root); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return &Project{root: root, lock: f}, nil
 }
 
@@ -265,6 +269,7 @@ func (p *Project) commit(s State) error {
 		return err
 	}
 	p.state = clone(s)
+	_ = claimOwner(p.root) // heartbeat; a failure here must not undo a committed save
 	return nil
 }
 
@@ -320,6 +325,7 @@ func (p *Project) Close() error {
 		p.closed = false
 		return errors.New("cancel and finish the running step before closing project")
 	}
+	releaseOwner(p.root)
 	return p.lock.Close()
 }
 
@@ -415,10 +421,18 @@ func (p *Project) ImportFile(role, filename string, source io.Reader) (State, er
 	}
 	closeErr := f.Close()
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		return State{}, err
 	}
 	if closeErr != nil {
+		_ = os.RemoveAll(dir)
 		return State{}, closeErr
+	}
+	if role == "expr" || role == "trait" {
+		if err := validateMatrixTSV(role, name); err != nil {
+			_ = os.RemoveAll(dir)
+			return State{}, err
+		}
 	}
 	hash, err := digest(name)
 	if err != nil {
