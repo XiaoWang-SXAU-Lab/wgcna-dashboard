@@ -1,7 +1,6 @@
 package regutrace
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -198,6 +197,7 @@ func (m *Manager) ExportPrior(ctx context.Context, id, policy, selected string, 
 	dir := js.dir
 	bin := m.bin
 	phase4 := js.phase4
+	promoterSummary := js.promoterSummaryPath
 	m.mu.RUnlock()
 	if js.Params.SitesOnly {
 		return "", "", errors.New("site-only exploratory jobs do not materialize a TF–target prior; export the site table and mapping, or run without sites_only for a prior")
@@ -276,62 +276,26 @@ func (m *Manager) ExportPrior(ctx context.Context, id, policy, selected string, 
 	if err := m.ensureExportCurrent(id, generation); err != nil {
 		return "", "", err
 	}
-	in, err := os.Open(input)
-	if err != nil {
-		return "", "", err
-	}
-	defer in.Close()
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 0, 1<<20), 8<<20)
 	out, err := os.Create(outputTSV)
 	if err != nil {
 		return "", "", err
 	}
-	writer := bufio.NewWriterSize(out, 1<<20)
-	headerWritten := false
-	tfCol, motifCol := -1, -1
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !headerWritten {
-			headerWritten = true
-			fields := strings.Split(line, "\t")
-			for i, field := range fields {
-				switch field {
-				case "tf_id":
-					tfCol = i
-				case "motif_id":
-					motifCol = i
-				}
-			}
-			if tfCol < 0 || motifCol < 0 {
-				_ = out.Close()
-				_ = os.Remove(outputTSV)
-				return "", "", errors.New("evidence table lacks tf_id/motif_id")
-			}
-			if _, err := writer.WriteString(line + "\n"); err != nil {
-				_ = out.Close()
-				return "", "", err
-			}
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		if tfCol >= len(fields) || motifCol >= len(fields) {
-			continue
-		}
-		if !allowed(fields[tfCol]) || !motifTestable(fields[motifCol]) {
-			continue
-		}
-		if _, err := writer.WriteString(line + "\n"); err != nil {
-			_ = out.Close()
-			return "", "", err
-		}
-	}
-	if err := scanner.Err(); err != nil {
+	// Unified prior filter (T5): same rules as the exported background —
+	// per-motif decoy thresholds (if motif_thresholds.tsv exists), gene-level
+	// independent-site gate, TF cluster merging (Jaccard >= 0.95) and the >10%
+	// nonspecific safety net. Policy/testability filters still apply on top.
+	thresholds := loadPriorThresholds(filepath.Join(dir, "motif_thresholds.tsv"))
+	totalGenes := countPromoterSummaryRows(promoterSummary)
+	if _, err := applyPriorUnifiedFilter(input, out, priorFilterSpec{
+		allowed:          allowed,
+		testable:         motifTestable,
+		thresholds:       thresholds,
+		totalGenes:       totalGenes,
+		jaccard:          0.95,
+		nonspecificRatio: 0.10,
+	}); err != nil {
 		_ = out.Close()
-		return "", "", err
-	}
-	if err := writer.Flush(); err != nil {
-		_ = out.Close()
+		_ = os.Remove(outputTSV)
 		return "", "", err
 	}
 	if err := out.Close(); err != nil {
