@@ -16,7 +16,7 @@ func (h *Handler) pickFolder(w http.ResponseWriter, r *http.Request) {
 	case "darwin":
 		out, err = exec.Command("osascript", "-e", `POSIX path of (choose folder with prompt "选择输出目录")`).Output()
 	case "windows":
-		ps := `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }`
+		ps := `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; [System.Windows.Forms.Application]::EnableVisualStyles(); $o = New-Object System.Windows.Forms.Form; $o.TopMost = $true; $o.ShowInTaskbar = $false; $o.StartPosition = 'Manual'; $o.Location = New-Object System.Drawing.Point(-32000,-32000); $o.Show(); $o.Activate(); $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog($o) -eq 'OK') { $d.SelectedPath }; $o.Close()`
 		out, err = exec.Command("powershell", "-NoProfile", "-Command", ps).Output()
 	default:
 		http.Error(w, "folder picker not supported on this platform", http.StatusNotImplemented)

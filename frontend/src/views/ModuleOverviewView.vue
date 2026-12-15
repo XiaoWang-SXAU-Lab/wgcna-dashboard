@@ -12,6 +12,7 @@ import SidebarDrawer from '../components/SidebarDrawer.vue'
 import OverviewSettingsSidebar, { type Tab } from '../components/overview/OverviewSettingsSidebar.vue'
 import OverviewNetworkPanel from '../components/overview/OverviewNetworkPanel.vue'
 import SimpleTable from '../components/SimpleTable.vue'
+import FigureFrame from '../components/FigureFrame.vue'
 
 const store = useWgcnaStore()
 
@@ -328,7 +329,7 @@ onMounted(() => {
               <div class="small text-muted mt-2">{{ t('mo.generating') }}</div>
             </div>
             <div v-else class="border rounded p-2 bg-white position-relative">
-              <img :src="overviewUrl" class="w-100" alt="module overview" @load="overviewImgLoading = false" @error="overviewImgLoading = false" />
+              <FigureFrame title="module overview" filename="module-overview.png"><img :src="overviewUrl" class="w-100" alt="module overview" @load="overviewImgLoading = false" @error="overviewImgLoading = false" /></FigureFrame>
               <div v-if="overviewImgLoading" class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center" style="background: rgba(255,255,255,0.72); z-index: 2">
                 <div class="spinner-border text-primary"></div>
                 <div class="small text-muted mt-2">{{ t('mo.generating') }}</div>
@@ -381,7 +382,7 @@ onMounted(() => {
               WSS: {{ cluster.metrics.wss.map((x) => Math.round(x)).join(', ') }}
             </div>
             <div class="border rounded p-2 bg-white mt-2 position-relative">
-              <img :src="clusterOverviewUrl" class="w-100" alt="cluster overview" @load="clusterImgLoading = false" @error="clusterImgLoading = false" />
+              <FigureFrame title="cluster overview" filename="cluster-overview.png"><img :src="clusterOverviewUrl" class="w-100" alt="cluster overview" @load="clusterImgLoading = false" @error="clusterImgLoading = false" /></FigureFrame>
               <div v-if="clusterImgLoading" class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center" style="background: rgba(255,255,255,0.72); z-index: 2">
                 <div class="spinner-border text-primary"></div>
                 <div class="small text-muted mt-2">{{ t('mo.generating') }}</div>

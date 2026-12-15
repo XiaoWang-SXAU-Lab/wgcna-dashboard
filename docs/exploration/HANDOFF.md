@@ -1,3 +1,10 @@
+## 2026-12-15 Windows 接续（合并办公室提交并恢复 Windows 侧功能）
+
+- 已 ff-only 拉取 dashboard `815664b`（含 12-11 安全修复/油菜 rlog demo/module–trait 修复、12-15 ETA 与 ReguTrace 限定植物），并把 12-11 Windows 未提交改动重新套用到新基线（本次提交）：图片预览器（FigureViewer/FigureFrame，ECharts 交互式全屏）、上传问题弹窗 NoticeDialog 与前端预检、KEGG 通路 ID 富集（kegg_pathway.go）、文件夹选择置顶父窗口、vite 代理保留 Host、`validate_input.go` 额外校验 + `ImportBundled`（`align.go` 不需要了，worker 已接受多出的性状样品）。负值表达值不再被校验拒绝（rlog demo 有负值）。
+- 验证：`go test ./internal/...` 全过；`vue-tsc -b` + `vite build` 通过；rs_WGCNA `trait_alignment` 4/4、`rs-wgcna-worker` 16/16 通过。
+- Windows 构建：`runs\20261215-204719-66819c\app\rsWGCNA.exe`（含 R 4.5.1、plant-jaspar-2024-rbh、hmmsearch 3.3.2、blastp 2.17.0+；plant pack 为 PlantTFDB 派生，仅内部使用）。
+- 下一步见 [HANDOFF-2026-12-11-FIXES.md](HANDOFF-2026-12-11-FIXES.md) 与同步盘 STATE。
+
 ## 2026-12-11 最新接续入口（安全修复、油菜 demo、module–trait 修复）
 
 先读 [HANDOFF-2026-12-11-FIXES.md](HANDOFF-2026-12-11-FIXES.md)：提交号、改动范围、验证结果、8k 与 18k 的比较、已知问题与回家后的操作步骤。

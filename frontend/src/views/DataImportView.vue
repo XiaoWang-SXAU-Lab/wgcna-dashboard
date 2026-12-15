@@ -4,6 +4,7 @@ import { useProjectStore } from '../stores/project'
 import type { FilterResult, SampleInfo } from '../api/client'
 import { getSampleInfo } from '../api/projects'
 import { locale } from '../utils/i18n'
+import { showNotice } from '../utils/notice'
 import SampleTreeChart, { type CategoryBand } from '../components/SampleTreeChart.vue'
 import SidebarDrawer from '../components/SidebarDrawer.vue'
 import PlotDownloadWidget from '../components/PlotDownloadWidget.vue'
@@ -80,13 +81,42 @@ watch(
 const demoLoading = ref(false)
 async function loadDemo() {
   demoLoading.value = true
-  try { await store.loadDemo() } catch (e) { store.error = String(e) } finally { demoLoading.value = false }
+  try { await store.loadDemo() } catch (e) {
+    store.error = String(e)
+    showNotice(text('加载演示数据失败', 'Demo data could not be loaded'), String(e))
+  } finally { demoLoading.value = false }
+}
+
+const UNSUPPORTED_EXT = ['.xlsx', '.xls', '.docx', '.doc', '.pdf', '.zip', '.rar', '.7z', '.png', '.jpg', '.jpeg', '.gif']
+function precheckUpload(file: File): string {
+  const name = file.name.toLowerCase()
+  if (file.size === 0) {
+    return text(`文件「${file.name}」是空的，请选择正确的文件。`, `"${file.name}" is empty. Choose the correct file.`)
+  }
+  if (name.endsWith('.gz')) {
+    return text(`「${file.name}」是压缩文件，请先解压成 TSV/TXT 后再导入。`, `"${file.name}" is compressed. Decompress it to TSV/TXT before importing.`)
+  }
+  const ext = UNSUPPORTED_EXT.find(e => name.endsWith(e))
+  if (ext) {
+    return text(`不支持 ${ext} 格式。请把表格导出为 TSV 或 TXT（制表符分隔）后再导入。`, `${ext} files are not supported. Export the table as TSV or TXT (tab-separated) and import again.`)
+  }
+  return ''
 }
 
 async function upload(role: string, event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (file) { try { await store.importFile(role, file) } catch (e) { store.error = String(e) } }
+  if (file) {
+    const problem = precheckUpload(file)
+    if (problem) {
+      showNotice(text('文件有问题', 'File problem'), problem)
+    } else {
+      try { await store.importFile(role, file) } catch (e) {
+        store.error = String(e)
+        showNotice(text('导入失败：文件内容有问题', 'Import failed: the file has problems'), String(e))
+      }
+    }
+  }
   input.value = ''
 }
 function toggleOutlier(sample: string) {

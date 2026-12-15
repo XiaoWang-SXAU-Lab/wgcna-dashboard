@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { EChartsOption } from 'echarts'
 import type { MtaitResult } from '../api/client'
 import EChart from './EChart.vue'
+import FigureFrame from './FigureFrame.vue'
 import { t } from '../utils/i18n'
 import { moduleTraitHeatmapOption } from '../utils/reportCharts'
 
@@ -29,9 +30,11 @@ const option = computed<EChartsOption>(() => moduleTraitHeatmapOption(props.data
         {{ t('comp.high') }} <input type="color" v-model="highColor" class="form-control form-control-color" :title="t('comp.highColor')" />
       </label>
     </div>
-    <div class="border rounded bg-white p-1" style="resize: both; overflow: auto; height: 460px; min-height: 300px; min-width: 320px; max-width: 100%">
-      <EChart :option="option" height="100%" />
-    </div>
+    <FigureFrame title="module-trait" filename="module-trait.png">
+      <div class="border rounded bg-white p-1" style="resize: both; overflow: auto; height: 460px; min-height: 300px; min-width: 320px; max-width: 100%">
+        <EChart :option="option" height="100%" />
+      </div>
+    </FigureFrame>
     <div class="text-muted small mt-1"><i class="bi bi-arrows-angle-expand me-1"></i>{{ t('comp.resize') }}</div>
   </div>
 </template>

@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import type { EChartsOption } from 'echarts'
 import type { Dendrogram } from '../api/client'
 import EChart from './EChart.vue'
+import FigureFrame from './FigureFrame.vue'
 import { t } from '../utils/i18n'
 import { sampleTreeOption, type CategoryBand } from '../utils/reportCharts'
 
@@ -43,9 +44,11 @@ onMounted(() => {
 
 <template>
   <div>
-    <div class="border rounded bg-white p-1" style="resize: both; overflow: auto; height: 560px; min-height: 300px; min-width: 320px; max-width: 100%">
-      <EChart ref="echartRef" :option="option" height="100%" />
-    </div>
+    <FigureFrame title="sample-tree" filename="sample-tree.png">
+      <div class="border rounded bg-white p-1" style="resize: both; overflow: auto; height: 560px; min-height: 300px; min-width: 320px; max-width: 100%">
+        <EChart ref="echartRef" :option="option" height="100%" />
+      </div>
+    </FigureFrame>
     <div v-if="palettes.length" class="mt-2">
       <div v-for="b in palettes" :key="b.name" class="d-flex flex-wrap gap-2 align-items-center mb-1">
         <span class="small text-muted fw-semibold" style="min-width:90px">{{ b.name }}</span>

@@ -381,10 +381,21 @@ func (p *Project) Import(role string, source io.Reader) (State, error) {
 	return p.ImportFile(role, role+".tsv", source)
 }
 
+// ImportBundled imports one file of a complete bundled dataset (the demo). The
+// files are replaced together, so sample-set checks against the previously
+// imported files would only reject the intermediate state.
+func (p *Project) ImportBundled(role string, source io.Reader) (State, error) {
+	return p.importFile(role, role+".tsv", source, false)
+}
+
 // ImportFile copies a named data file into the project. Most roles use a
 // canonical TSV name; tf_target stores the canonical SQLite database produced
 // by the ReguTrace converter.
 func (p *Project) ImportFile(role, filename string, source io.Reader) (State, error) {
+	return p.importFile(role, filename, source, true)
+}
+
+func (p *Project) importFile(role, filename string, source io.Reader, crossCheck bool) (State, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -433,6 +444,10 @@ func (p *Project) ImportFile(role, filename string, source io.Reader) (State, er
 			_ = os.RemoveAll(dir)
 			return State{}, err
 		}
+	}
+	if err := validateInput(p.root, role, name, p.state.Inputs, crossCheck); err != nil {
+		_ = os.RemoveAll(dir)
+		return State{}, err
 	}
 	hash, err := digest(name)
 	if err != nil {

@@ -352,12 +352,12 @@ func (h *ProjectHandler) loadDemo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	if _, err = s.p.Import("expr", bytes.NewReader(expr)); err != nil {
+	if _, err = s.p.ImportBundled("expr", bytes.NewReader(expr)); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
 	if trait, e := demo.Trait(); e == nil {
-		if _, err = s.p.Import("trait", bytes.NewReader(trait)); err != nil {
+		if _, err = s.p.ImportBundled("trait", bytes.NewReader(trait)); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}
@@ -365,7 +365,7 @@ func (h *ProjectHandler) loadDemo(w http.ResponseWriter, r *http.Request) {
 	if meta, e := demo.Meta(); e == nil {
 		for _, role := range []string{"sample_info", "annotation", "gene2go", "gene2kegg"} {
 			if data, ok := meta[role]; ok {
-				if _, err = s.p.Import(role, bytes.NewReader(data)); err != nil {
+				if _, err = s.p.ImportBundled(role, bytes.NewReader(data)); err != nil {
 					http.Error(w, err.Error(), 400)
 					return
 				}

@@ -1,3 +1,7 @@
+## 2026-12-15 Windows 接续入口
+
+已拉取到 dashboard `815664b` / rs_WGCNA `3c83553` / regutrace `b67a87e`；本次提交恢复 Windows 侧功能（图片预览器、上传问题弹窗与预检、KEGG 通路 ID 富集、文件夹选择置顶、vite 代理 Host、`validate_input.go` + `ImportBundled`），合并了 12-11 安全修复与油菜 rlog demo。`go test ./internal/...`、`vue-tsc -b` + `vite build`、Rust `trait_alignment` 4/4 与 `rs-wgcna-worker` 16/16 通过。Windows 构建 `runs\20261215-204719-66819c\app\rsWGCNA.exe`（R + plant-jaspar pack + HMMER/BLAST）。细节见 [HANDOFF.md](HANDOFF.md) 顶部与同步盘 STATE。
+
 ## 2026-11-30 办公室接续入口
 
 用户已授权提交与推送。功能基线：dashboard `24a1491`（explore/project-copilot），ReguTrace `d1fb27f`（main），worker `10ae0be`（explore/project-copilot）。本记录所在 docs 提交在功能提交之后；最终远端 HEAD 及推送结果见同步盘 STATE 顶部。

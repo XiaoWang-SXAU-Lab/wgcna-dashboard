@@ -4,6 +4,8 @@ import { useProjectStore } from './stores/project'
 import ChatWidget from './components/ChatWidget.vue'
 import ProgressOverlay from './components/ProgressOverlay.vue'
 import ProjectRunProgress from './components/ProjectRunProgress.vue'
+import NoticeDialog from './components/NoticeDialog.vue'
+import FigureViewer from './components/FigureViewer.vue'
 import { registerAnalyzer, type AIErrorContext } from './utils/aiBus'
 import { locale, t, toggleLocale } from './utils/i18n'
 
@@ -111,6 +113,8 @@ const saveTone = computed(() => project.saving ? 'text-warning' : project.dirty 
   <ChatWidget ref="chatWidget" />
   <ProgressOverlay />
   <ProjectRunProgress />
+  <NoticeDialog />
+  <FigureViewer />
 </template>
 
 <style scoped>

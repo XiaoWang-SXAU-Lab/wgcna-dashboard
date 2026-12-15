@@ -15,6 +15,7 @@ const props = defineProps<{ type: 'go' | 'kegg' }>()
 
 const goResults = ref<EnrichResult[]>([])
 const keggResults = ref<EnrichResult[]>([])
+const keggEmptyText = computed(() => t('enrich.keggEmpty'))
 const loading = ref(false)
 const error = ref('')
 const fdr = ref(0.05)
@@ -302,6 +303,9 @@ onMounted(() => { if (store.selectedModule) load(); checkGO(); loadSampleInfo() 
         </div>
       </div>
 
+      <div v-if="props.type === 'kegg' && !keggResults.length" class="alert alert-light border small text-muted mb-0">
+        <i class="bi bi-info-circle me-1"></i>{{ keggEmptyText }}
+      </div>
       <div v-if="props.type === 'kegg' && keggResults.length" class="border rounded p-3">
         <div class="d-flex align-items-center gap-2 mb-2">
           <button class="btn btn-sm btn-outline-primary ms-auto" @click="openExport('kegg')"><i class="bi bi-download me-1"></i>KEGG</button>

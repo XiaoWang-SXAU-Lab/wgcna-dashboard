@@ -54,7 +54,7 @@ func TestProjectHTTPCancelAndShutdown(t *testing.T) {
 			state := projectJSON(t, mux, "POST", "/api/projects", map[string]string{"parent": t.TempDir(), "name": "cancel test"}, 201)
 			id := state.State.ID
 			path := "/api/projects/" + id
-			state = projectUpload(t, mux, id, "expr", "gene\ts1\ng1\t1\n")
+			state = projectUpload(t, mux, id, "expr", "gene\ts1\ts2\ng1\t1\t2\ng2\t3\t4\n")
 			state = projectJSON(t, mux, "PUT", path+"/draft", map[string]any{"revision": state.State.Revision, "draft_params": map[string]any{"filter": map[string]any{}}, "ui_state": map[string]any{}, "question_card": map[string]any{}}, 200)
 			projectJSON(t, mux, "POST", path+"/steps/filter/run", map[string]any{"revision": state.State.Revision, "threads": 1}, 202)
 			deadline := time.Now().Add(10 * time.Second)
@@ -266,7 +266,7 @@ func TestHubPriorityRunAndOutputWhitelist(t *testing.T) {
 	created := projectJSON(t, mux, "POST", "/api/projects", map[string]string{"parent": t.TempDir(), "name": "hp"}, 201)
 	id := created.State.ID
 	path := "/api/projects/" + id
-	uploaded := projectUpload(t, mux, id, "expr", "gene\ts1\ng1\t1\n")
+	uploaded := projectUpload(t, mux, id, "expr", "gene\ts1\ts2\ng1\t1\t2\ng2\t3\t4\n")
 	state := projectJSON(t, mux, "PUT", path+"/draft", map[string]any{
 		"revision": uploaded.State.Revision,
 		"draft_params": map[string]any{

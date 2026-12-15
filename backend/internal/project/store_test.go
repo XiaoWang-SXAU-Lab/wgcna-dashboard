@@ -66,7 +66,7 @@ func newFixture(t *testing.T) (*Project, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	if _, err = p.Import("expr", strings.NewReader("gene\ts1\ng1\t1\n")); err != nil {
+	if _, err = p.Import("expr", strings.NewReader("gene\ts1\ts2\ng1\t1\t2\ng2\t3\t4\n")); err != nil {
 		t.Fatal(err)
 	}
 	s := p.Snapshot()

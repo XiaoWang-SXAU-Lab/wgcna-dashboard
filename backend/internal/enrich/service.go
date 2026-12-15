@@ -62,6 +62,11 @@ func KEGGEnrich(jobDir string, genes []string, padjCut float64, top int) ([]Resu
 	if err != nil {
 		return nil, err
 	}
+	if pbg, ok, perr := pathwayBackground(data); perr != nil {
+		return nil, perr
+	} else if ok {
+		return Run(genes, pbg, padjCut, top), nil
+	}
 	gene2ko, err := ParseGene2KEGG(data)
 	if err != nil {
 		return nil, err
