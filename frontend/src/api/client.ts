@@ -1432,8 +1432,10 @@ export function regutraceBackgroundUrl(
   return `${BASE}/toolkits/regutrace/jobs/${id}/export?${p.toString()}`
 }
 
-export function regutraceRegulatoryBackgroundDbUrl(id: string, scope: 'filtered' | 'all' = 'filtered'): string {
-  return `${BASE}/toolkits/regutrace/jobs/${id}/export?kind=background&scope=${scope}`
+export function regutraceRegulatoryBackgroundDbUrl(id: string): string {
+  // Only the filtered, admission-controlled background can be exported (the
+  // unfiltered "all" option was removed).
+  return `${BASE}/toolkits/regutrace/jobs/${id}/export?kind=background&scope=filtered`
 }
 
 export function regutraceExportUrl(

@@ -168,7 +168,6 @@ const backgroundExportable = computed(() => {
   if (!j.params?.phase3_artifacts) return false
   return !!(summary.value?.site_only || summary.value?.site_table_available)
 })
-const backgroundExportScope = ref<'filtered' | 'all'>('filtered')
 const backgroundExportBusy = ref(false)
 let backgroundExportTimer: number | undefined
 function endBackgroundExport() {
@@ -1594,15 +1593,11 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="ms-auto d-flex flex-wrap gap-2 align-items-center">
-          <select v-if="backgroundExportable" v-model="backgroundExportScope" class="form-select form-select-sm" style="width: auto" :disabled="backgroundExportBusy" :aria-label="text('调控背景导出范围', 'Background export scope')">
-            <option value="filtered">{{ text('筛选后（默认）：同一 motif ≥2 非重叠位点', 'Filtered (default): ≥2 non-overlapping sites of one motif') }}</option>
-            <option value="all">{{ text('全量：包含单个位点候选', 'All: include single-site candidates') }}</option>
-          </select>
           <a v-if="backgroundExportable" class="btn btn-success btn-sm" :class="{ disabled: backgroundExportBusy }"
              :aria-disabled="backgroundExportBusy"
-             :href="backgroundExportBusy ? undefined : regutraceRegulatoryBackgroundDbUrl(job?.id ?? '', backgroundExportScope)" download
+             :href="backgroundExportBusy ? undefined : regutraceRegulatoryBackgroundDbUrl(job?.id ?? '')" download
              @click="onExportBackground"
-             :title="text('导出供 rsWGCNA 导入的 SQLite；按所选范围生成，保留 all/best/reps 策略与筛选来源记录。需要数分钟。', 'Export SQLite for rsWGCNA import using the chosen scope, preserving all/best/reps policies and admission provenance. May take several minutes.')">
+             :title="text('导出供 rsWGCNA 导入的筛选后 SQLite（同一 motif ≥2 非重叠位点）；保留 all/best/reps 策略与筛选来源记录。需要数分钟。', 'Export the filtered SQLite for rsWGCNA import (≥2 non-overlapping sites of one motif), preserving all/best/reps policies and admission provenance. May take several minutes.')">
             <span v-if="backgroundExportBusy" class="spinner-border spinner-border-sm me-1"></span>
             <i v-else class="bi bi-database-down me-1"></i>
             {{ backgroundExportBusy ? text('正在生成…', 'Building…') : text('导出调控背景 (.db)', 'Export Regulatory Background (.db)') }}
@@ -1612,7 +1607,7 @@ onBeforeUnmount(() => {
             {{ text('本任务不能导出调控背景', 'Background export unavailable for this run') }}
           </span>
         </div>
-        <p v-if="backgroundExportable" class="small text-muted w-100 mb-0">{{ backgroundExportScope === 'filtered' ? text('筛选后：同一 motif ≥2 个非重叠扫描位点；默认 pairs 使用 best 策略。过滤对库内 all/best/reps 查询均生效。', 'Filtered: ≥2 non-overlapping sites of one motif; default pairs use best policy. Admission applies to all/best/reps queries in the DB.') : text('全量：保留含单个位点的候选。默认 pairs 使用 best 策略，库中同时保留 all/reps。', 'All: retains single-site candidates. Default pairs use best policy; all/reps remain available in the DB.') }} {{ text('均为 D 级计算候选，非实验验证。', 'All are level D computational candidates, not experimental validation.') }}</p>
+        <p v-if="backgroundExportable" class="small text-muted w-100 mb-0">{{ text('筛选后：同一 motif ≥2 个非重叠扫描位点；默认 pairs 使用 best 策略。过滤对库内 all/best/reps 查询均生效。全量（单一位点候选）不再导出。', 'Filtered: ≥2 non-overlapping sites of one motif; default pairs use best policy. Admission applies to all/best/reps queries in the DB. The unfiltered export was removed.') }} {{ text('均为 D 级计算候选，非实验验证。', 'All are level D computational candidates, not experimental validation.') }}</p>
         <details class="w-100 mt-2">
           <summary class="small text-muted">{{ text('其他导出（全量证据表、prior、promoter、报告）', 'Other exports (full evidence, prior, promoters, report)') }}</summary>
           <div class="d-flex flex-wrap gap-2 align-items-center mt-2">

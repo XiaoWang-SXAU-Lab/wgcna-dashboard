@@ -213,8 +213,10 @@ func (m *Manager) ExportBackground(ctx context.Context, id string, scopes ...str
 	if len(scopes) > 0 && scopes[0] != "" {
 		scope = scopes[0]
 	}
-	if scope != "filtered" && scope != "all" {
-		return "", "", fmt.Errorf("%w: background scope must be filtered or all", ErrUnsupportedFormat)
+	if scope != "filtered" {
+		// The unfiltered "all" export was removed (threshold/export redesign);
+		// only the filtered, admission-controlled background may be exported.
+		return "", "", fmt.Errorf("%w: background scope must be filtered (the all export was removed)", ErrUnsupportedFormat)
 	}
 	if !backgroundExportMu.TryLock() {
 		return "", "", fmt.Errorf("a regulatory background export is already running; wait for it to finish")
@@ -299,12 +301,9 @@ func (m *Manager) ExportBackground(ctx context.Context, id string, scopes ...str
 	if mappingMode != "" {
 		args = append(args, "--mapping-mode", mappingMode)
 	}
-	if scope == "filtered" {
-		// Match the target-list non-overlapping per-motif site gate.
-		args = append(args, "--min-sites", "2", "--site-count", "independent")
-	} else {
-		args = append(args, "--min-sites", "1")
-	}
+	// Match the target-list non-overlapping per-motif site gate. The unfiltered
+	// export option was removed; every exported background is filtered.
+	args = append(args, "--min-sites", "2", "--site-count", "independent")
 	if referencePackDir != "" {
 		candidate := firstExisting(packMetadataPath(referencePackDir, "specificity_groups"), filepath.Join(referencePackDir, "motif-specificity-groups.tsv"))
 		if _, err := os.Stat(candidate); err == nil {
