@@ -72,6 +72,11 @@ it (never extracted from the app at runtime).
   provenance. The analysis path is import & QC → cleaning/filtering →
   soft-threshold β → network & modules → module–trait → module detail →
   candidate priority → report.
+- **Run progress with time estimate**: the progress overlay shows elapsed time
+  for every step, and an estimated remaining range for the network step (based
+  on measured timings on the reference machine). Past the estimate it says so
+  instead of freezing. The estimate is a rough guide; it does not change any
+  computation.
 - **Two run modes**:
   - *step-by-step* — run per step; changing a parameter re-runs only that step
     and its downstream (dirty cascade), with cached results.

@@ -20,6 +20,12 @@ format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the default jobs directory moved from the shared temp directory to the user
   cache directory. Jobs created under the old location are not listed.
 
+### Added
+
+- Run progress overlay shows elapsed time for every step and an estimated remaining
+  range for the network step (frontend only; no change to computation). Past the
+  estimate it reports that the run is taking longer than expected.
+
 ### Changed
 
 - Bundled demo replaced with *Brassica napus* cv. Darmor (60 plants, 54
