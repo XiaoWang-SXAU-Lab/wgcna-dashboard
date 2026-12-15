@@ -119,26 +119,25 @@ func TestManagerEndToEnd(t *testing.T) {
 func TestBuiltinLibraries(t *testing.T) {
 	mgr := NewManager(t.TempDir(), "")
 	info := mgr.Info()
-	if len(info.Libraries) != 7 || info.MotifLibrary == "" || info.MotifCount != 805 {
+	if len(info.Libraries) != 1 || info.MotifLibrary == "" || info.MotifCount != 805 {
 		t.Fatalf("info = %+v", info)
 	}
 	counts := map[string]int{}
 	for _, lib := range info.Libraries {
 		counts[lib.Key] = lib.Count
 	}
-	if counts["plants"] != 805 || counts["vertebrates"] != 879 || counts["insects"] != 286 ||
-		counts["nematodes"] != 103 || counts["fungi"] != 178 || counts["urochordates"] != 94 || counts["diatoms"] != 1 {
+	if counts["plants"] != 805 || len(counts) != 1 {
 		t.Fatalf("library counts = %+v", counts)
 	}
 	job, err := mgr.Create(Uploads{
 		Genome:       &Upload{Name: "genome.fa", Reader: strings.NewReader(">Chr1\nACGT\n")},
 		GFF:          &Upload{Name: "annotation.gff3", Reader: strings.NewReader("##gff-version 3\n")},
-		MotifLibrary: "vertebrates",
+		MotifLibrary: "plants",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if job.Inputs.MotifLibraryKey != "vertebrates" || !strings.Contains(job.Inputs.Motifs, "vertebrates") {
+	if job.Inputs.MotifLibraryKey != "plants" || !strings.Contains(job.Inputs.Motifs, "plants") {
 		t.Fatalf("inputs = %+v", job.Inputs)
 	}
 }

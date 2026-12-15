@@ -38,6 +38,11 @@ format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- ReguTrace is scoped to plants. Non-plant reference packs (yeast, nematode,
+  Drosophila) and the built-in JASPAR animal, fungal and diatom libraries are
+  removed from the bundles, the UI and the scripts. Only the plant pack and
+  JASPAR plant library are shipped; other taxa need a custom PFM upload.
+
 - Bundled demo replaced with *Brassica napus* cv. Darmor (60 plants, 54
   traits, 76,808 genes). Loading it sets the filter to `normalized_count` /
   `raw`, because the matrix is already batch-corrected rlog.

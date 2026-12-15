@@ -1,16 +1,12 @@
 # Bundled motif libraries
 
-The `JASPAR2024_CORE_*_non-redundant_pfms_jaspar.txt` files are the JASPAR 2024
-CORE non-redundant PFM collections for plants, vertebrates, insects, nematodes,
-fungi, urochordates and diatoms. They were downloaded from:
+`JASPAR2024_CORE_plants_non-redundant_pfms_jaspar.txt` is the JASPAR 2024 CORE
+non-redundant PFM collection for plants, downloaded from:
 
 https://jaspar.elixir.no/downloads/
 
-The collections are small (roughly 465 KB in total), so all JASPAR taxa are
-bundled for offline use. JASPAR does not provide dedicated bacteria, archaea,
-virus or protist CORE collections; those users need to upload a JASPAR-format
-PFM converted from RegulonDB / PRODORIC / CollecTF / CIS-BP or the relevant
-organism-specific resource.
+ReguTrace is scoped to plant genomes. Other taxa are not bundled. Users may
+upload their own JASPAR-format PFM file in the sidebar.
 
 JASPAR data is distributed under CC BY 4.0. Cite:
 
@@ -21,7 +17,3 @@ JASPAR data is distributed under CC BY 4.0. Cite:
   factor binding profiles. Nucleic Acids Research (2024),
   doi:10.1093/nar/gkad1059.
 - JASPAR release portal: https://jaspar.elixir.no/
-
-Users can upload a different JASPAR PFM file in the sidebar. CIS-BP, HOCOMOCO,
-RegulonDB and other resources need to be converted to JASPAR PFM text before
-upload.

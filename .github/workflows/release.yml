@@ -241,7 +241,7 @@ jobs:
           Invoke-WebRequest -Uri $env:TOOLS_URL -OutFile (Join-Path $root 'tools.zip')
           Expand-Archive -LiteralPath (Join-Path $root 'packs.zip') -DestinationPath (Join-Path $root 'pack-source') -Force
           Expand-Archive -LiteralPath (Join-Path $root 'tools.zip') -DestinationPath (Join-Path $root 'tool-source') -Force
-          foreach ($name in @('plant-jaspar-2024-rbh','nematode-beta-2026-11-15-r2','drosophila-beta-2026-11-15','yeast-2026-11-15')) {
+          foreach ($name in @('plant-jaspar-2024-rbh')) {
             if (-not (Test-Path -LiteralPath (Join-Path $root "pack-source/$name/manifest.json"))) {
               throw "pack archive is missing $name/manifest.json"
             }
@@ -327,7 +327,7 @@ jobs:
             exe_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'rsWGCNA.exe') -Algorithm SHA256).Hash
             worker_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'rs-wgcna-worker.exe') -Algorithm SHA256).Hash
             regutrace_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'regutrace.exe') -Algorithm SHA256).Hash
-            packs = @('plant-jaspar-2024-rbh','nematode-beta-2026-11-15-r2','drosophila-beta-2026-11-15','yeast-2026-11-15')
+            packs = @('plant-jaspar-2024-rbh')
             tools_manifest_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'tools/manifest.json') -Algorithm SHA256).Hash
             third_party_notices_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'THIRD_PARTY_NOTICES.md') -Algorithm SHA256).Hash
           }

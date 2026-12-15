@@ -8,10 +8,7 @@ param(
     [string]$PackSource,
     [string]$ToolSource,
     [string[]]$PackNames = @(
-        'plant-jaspar-2024-rbh',
-        'nematode-beta-2026-11-15-r2',
-        'drosophila-beta-2026-11-15',
-        'yeast-2026-11-15'
+        'plant-jaspar-2024-rbh'
     ),
     [switch]$Launch
 )

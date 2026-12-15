@@ -72,12 +72,6 @@ const info = ref<RegutraceInfo | null>(null)
 
 const fallbackLibraries: Record<string, { name: string; count: number }> = {
   plants: { name: 'JASPAR 2024 CORE plants (non-redundant)', count: 805 },
-  vertebrates: { name: 'JASPAR 2024 CORE vertebrates (non-redundant)', count: 879 },
-  insects: { name: 'JASPAR 2024 CORE insects (non-redundant)', count: 286 },
-  nematodes: { name: 'JASPAR 2024 CORE nematodes (non-redundant)', count: 103 },
-  fungi: { name: 'JASPAR 2024 CORE fungi (non-redundant)', count: 178 },
-  urochordates: { name: 'JASPAR 2024 CORE urochordates (non-redundant)', count: 94 },
-  diatoms: { name: 'JASPAR 2024 CORE diatoms (non-redundant)', count: 1 },
 }
 
 const promoterLen = ref(1000)
@@ -196,14 +190,6 @@ const selectedLibrary = computed(() => {
 })
 const kingdomOptions = computed(() => [
   { key: 'plants', label: text('植物 / Plants', 'Plants') },
-  { key: 'vertebrates', label: text('脊椎动物 / Vertebrates', 'Vertebrates') },
-  { key: 'insects', label: text('昆虫 / Insects', 'Insects') },
-  { key: 'nematodes', label: text('线虫 / Nematodes', 'Nematodes') },
-  { key: 'fungi', label: text('真菌 / Fungi', 'Fungi') },
-  { key: 'urochordates', label: text('尾索动物 / Urochordates', 'Urochordates') },
-  { key: 'diatoms', label: text('硅藻 / Diatoms', 'Diatoms') },
-  { key: 'bacteria', label: text('细菌 / Bacteria（需上传 motif）', 'Bacteria (upload motifs)') },
-  { key: 'archaea', label: text('古菌 / Archaea（需上传 motif）', 'Archaea (upload motifs)') },
   { key: 'viruses', label: text('病毒 / Viruses（需上传 motif）', 'Viruses (upload motifs)') },
   { key: 'protists', label: text('原生生物 / Protists（需上传 motif）', 'Protists (upload motifs)') },
   { key: 'custom', label: text('其他 / 自定义 JASPAR PFM', 'Other / custom JASPAR PFM') },
@@ -1402,19 +1388,13 @@ onBeforeUnmount(() => {
             <input type="file" accept=".txt,.pfm,.jaspar,.gz" class="d-none" @change="onFile('motifs', $event)" />
           </label>
         </template>
-        <p class="small text-muted mt-1 mb-0">{{ text('默认全量扫描；不会跳过 motif。内置 JASPAR taxa：植物、脊椎动物、昆虫、线虫、真菌、尾索动物、硅藻；细菌/古菌/病毒/原生生物需自定义上传。全基因组 + 数百 motifs 可能需要数分钟到数十分钟。', 'All motifs are scanned; nothing is skipped. Bundled JASPAR taxa: plants, vertebrates, insects, nematodes, fungi, urochordates, diatoms; bacteria/archaea/viruses/protists need a custom upload. A whole genome × hundreds of motifs can take minutes to tens of minutes.') }}</p>
+        <p class="small text-muted mt-1 mb-0">{{ text('默认全量扫描；不会跳过 motif。ReguTrace 只支持植物：内置 JASPAR 植物库。全基因组 + 数百 motifs 可能需要数分钟到数十分钟。', 'All motifs are scanned; nothing is skipped. ReguTrace supports plants only: the bundled JASPAR plant library. A whole genome × hundreds of motifs can take minutes to tens of minutes.') }}</p>
         <details class="rt-motif-help mt-2">
           <summary class="small">{{ text('类群与 motif 库来源', 'Taxa and motif library sources') }}</summary>
           <div class="small text-muted mt-1">
             <p class="mb-1">{{ text('ReguTrace 只读 JASPAR PFM 文本（>ID name + A/C/G/T 矩阵）。', 'ReguTrace reads JASPAR PFM text only (>ID name + A/C/G/T rows).') }}</p>
             <ul class="mb-1 ps-3">
-              <li><b>{{ text('通用真核', 'Eukaryotes') }}</b>: <a href="https://jaspar.elixir.no/downloads/" target="_blank" rel="noopener noreferrer">JASPAR downloads</a>, <a href="https://cisbp.ccbr.utoronto.ca/" target="_blank" rel="noopener noreferrer">CIS-BP</a></li>
-              <li><b>{{ text('动物', 'Animals') }}</b>: {{ text('内置 JASPAR vertebrates / insects / nematodes / urochordates', 'Built-in JASPAR vertebrates / insects / nematodes / urochordates') }}; <a href="https://hocomoco14.autosome.org/downloads_v14" target="_blank" rel="noopener noreferrer">HOCOMOCO</a> (human/mouse); <a href="http://uniprobe.org/" target="_blank" rel="noopener noreferrer">UniPROBE</a></li>
               <li><b>{{ text('植物', 'Plants') }}</b>: {{ text('内置 JASPAR plants；另有 CIS-BP plants、PlantTFDB（站点可能不稳定）', 'Built-in JASPAR plants; also CIS-BP plants and PlantTFDB (availability varies)') }}</li>
-              <li><b>{{ text('真菌', 'Fungi') }}</b>: {{ text('内置 JASPAR fungi', 'Built-in JASPAR fungi') }}; <a href="http://yetfasco.ccbr.utoronto.ca/" target="_blank" rel="noopener noreferrer">YeTFaSCo</a> (S. cerevisiae); CIS-BP fungi</li>
-              <li><b>{{ text('细菌', 'Bacteria') }}</b>: <a href="https://regulondb.ccg.unam.mx/" target="_blank" rel="noopener noreferrer">RegulonDB</a> (E. coli), <a href="https://www.prodoric.de/" target="_blank" rel="noopener noreferrer">PRODORIC</a>, <a href="http://www.collectf.org/" target="_blank" rel="noopener noreferrer">CollecTF</a></li>
-              <li><b>{{ text('古菌', 'Archaea') }}</b>: PRODORIC, <a href="http://bioinformatics.zj.cn/archaeatf/" target="_blank" rel="noopener noreferrer">ArchaeaTF</a>, <a href="https://entraf.iimas.unam.mx/" target="_blank" rel="noopener noreferrer">ENTRAF</a>（覆盖较稀疏）</li>
-              <li><b>{{ text('病毒 / 原生生物', 'Viruses / protists') }}</b>: {{ text('没有统一的病毒 TF motif 库；通常用宿主 JASPAR/CIS-BP。原生生物可查 CIS-BP 和 VEuPathDB/PlasmoDB，覆盖有限。', 'No unified viral TF motif library; use host JASPAR/CIS-BP. For protists try CIS-BP and VEuPathDB/PlasmoDB; coverage is limited.') }}</li>
             </ul>
             <p class="mb-0">{{ text('MEME / TRANSFAC / HOCOMOCO 等格式需要先转成 JASPAR PFM 再上传；本页暂未内置转换器。', 'MEME / TRANSFAC / HOCOMOCO matrices must be converted to JASPAR PFM before upload; no converter is built into this page yet.') }}</p>
           </div>
