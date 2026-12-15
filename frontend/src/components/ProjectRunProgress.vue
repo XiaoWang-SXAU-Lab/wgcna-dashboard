@@ -2,7 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useProjectStore } from '../stores/project'
 import { locale } from '../utils/i18n'
-import { calibratedEstimate, loadTimings, remainingRange, saveTiming, type NetworkTiming } from '../utils/networkEta'
+import {
+  NETWORK_MODEL, SFT_MODEL, calibratedEstimate, loadTimings, remainingRange, saveTiming,
+  type StepModel, type StepTiming,
+} from '../utils/networkEta'
 
 const store = useProjectStore()
 const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
@@ -38,16 +41,24 @@ onMounted(() => { ticker = setInterval(() => { now.value = Date.now() }, 1000) }
 onBeforeUnmount(() => {
   if (ticker) clearInterval(ticker)
   // A run interrupted by navigation is not a timing sample.
-  pendingNetwork = null
+  pending = null
 })
 
 const elapsedSec = computed(() => Math.max(0, Math.floor((now.value - startedAt.value) / 1000)))
 
-// Timings from this browser, used to scale the reference model.
-const timings = ref<NetworkTiming[]>(loadTimings())
+// Steps that have a duration model. Other steps only show elapsed time.
+const STEP_MODELS: Record<string, StepModel> = {
+  network: NETWORK_MODEL,
+  soft_threshold: SFT_MODEL,
+}
+// Timings from this browser, per step, used to scale the reference model.
+const timings = ref<Record<string, StepTiming[]>>({
+  network: loadTimings(NETWORK_MODEL),
+  soft_threshold: loadTimings(SFT_MODEL),
+})
 
-// Genes actually used by this network run: n_keep is what the user asked for,
-// but the filter step may keep fewer genes. The filter result is preferred.
+// Genes actually used by this run: n_keep is what the user asked for, but the
+// filter step may keep fewer genes. The filter result is preferred.
 function currentGeneCount(): number {
   const final = Number((store.results?.filter as { n_genes_final?: number } | undefined)?.n_genes_final)
   if (Number.isFinite(final) && final > 0) return final
@@ -55,33 +66,34 @@ function currentGeneCount(): number {
   return Number.isFinite(keep) && keep > 0 ? keep : 0
 }
 
-// A network run is timed from the moment it starts until the next state where
-// it is done. Nothing is recorded if the step ends in error or is cancelled.
-let pendingNetwork: { g: number; at: number } | null = null
+// A run is timed from the moment it starts until the next state where it is
+// done. Nothing is recorded if the step ends in error or is cancelled.
+let pending: { step: string; g: number; at: number } | null = null
 
 watch(() => [store.busy, runningStep.value] as const, ([busy, step]) => {
-  if (busy && step === 'network' && !pendingNetwork) {
+  if (busy && STEP_MODELS[step] && !pending) {
     const g = currentGeneCount()
-    pendingNetwork = g > 0 ? { g, at: Date.now() } : null
+    pending = g > 0 ? { step, g, at: Date.now() } : null
     return
   }
-  if (!busy && pendingNetwork) {
-    const p = pendingNetwork
-    pendingNetwork = null
-    if (store.current?.state.steps?.network?.status !== 'done') return
+  if (!busy && pending) {
+    const p = pending
+    pending = null
+    if (store.current?.state.steps?.[p.step as keyof typeof store.current.state.steps]?.status !== 'done') return
     const sec = Math.round((Date.now() - p.at) / 1000)
-    if (sec > 0) timings.value = saveTiming(p.g, sec)
+    if (sec > 0) timings.value = { ...timings.value, [p.step]: saveTiming(p.g, sec, STEP_MODELS[p.step]) }
   }
 }, { immediate: true })
 
 const estimateSec = computed<number | null>(() => {
-  if (runningStep.value !== 'network') return null
+  const model = STEP_MODELS[runningStep.value]
+  if (!model) return null
   const g = currentGeneCount()
   if (g <= 0) return null
-  return calibratedEstimate(g, timings.value)
+  return calibratedEstimate(g, timings.value[runningStep.value] ?? [], model)
 })
 
-const calibrated = computed(() => timings.value.length > 0)
+const calibrated = computed(() => (timings.value[runningStep.value] ?? []).length > 0)
 
 function fmt(sec: number): string {
   const s = Math.max(0, Math.round(sec))

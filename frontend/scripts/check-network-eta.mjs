@@ -54,6 +54,15 @@ check('saveTiming without storage does not throw', m.saveTiming(8000, 13).length
 check('median of even count', near(m.median([1, 2, 3, 4]), 2.5))
 check('median ignores non-finite', near(m.median([1, NaN, 3]), 2))
 
+// soft_threshold model reproduces its measured points and calibrates separately.
+for (const [g, sec] of m.SFT_POINTS) {
+  check(`sft estimate at measured point g=${g}`, near(m.modelEstimate(m.SFT_MODEL, g), sec, sec * 0.02))
+}
+check('sft and network models differ', m.modelEstimate(m.SFT_MODEL, 8000) < m.modelEstimate(m.NETWORK_MODEL, 8000))
+const sftSlow = [{ g: 8000, sec: 6, at: '' }] // reference 3.05 s
+check('sft calibration uses its own model', near(m.calibrationScale(sftSlow, m.SFT_MODEL), 6 / 3.05, 1e-6))
+check('network calibration unaffected by sft history', m.calibrationScale([]) === 1)
+
 rmSync(out, { recursive: true, force: true })
 if (failed) { console.error(`\n${failed} check(s) failed`); process.exit(1) }
 console.log('\nall checks passed')

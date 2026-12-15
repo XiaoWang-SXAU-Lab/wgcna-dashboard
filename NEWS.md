@@ -31,6 +31,11 @@ format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `pnpm run check:eta` asserts the estimate and calibration functions
   (`frontend/scripts/check-network-eta.mjs`, 20 checks).
 
+### Added
+
+- Soft-threshold run progress shows estimated remaining time, calibrated per
+  machine like the network step (`rswgcna.sftTimings`).
+
 ### Changed
 
 - Bundled demo replaced with *Brassica napus* cv. Darmor (60 plants, 54
