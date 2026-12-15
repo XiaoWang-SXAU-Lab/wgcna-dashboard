@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useProjectStore } from '../stores/project'
 import { locale } from '../utils/i18n'
+import { calibratedEstimate, loadTimings, remainingRange, saveTiming, type NetworkTiming } from '../utils/networkEta'
 
 const store = useProjectStore()
 const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
@@ -34,37 +35,53 @@ const now = ref(Date.now())
 let ticker: ReturnType<typeof setInterval> | undefined
 watch(() => [store.busy, runningStep.value], () => { startedAt.value = Date.now(); now.value = startedAt.value })
 onMounted(() => { ticker = setInterval(() => { now.value = Date.now() }, 1000) })
-onBeforeUnmount(() => { if (ticker) clearInterval(ticker) })
+onBeforeUnmount(() => {
+  if (ticker) clearInterval(ticker)
+  // A run interrupted by navigation is not a timing sample.
+  pendingNetwork = null
+})
 
 const elapsedSec = computed(() => Math.max(0, Math.floor((now.value - startedAt.value) / 1000)))
 
-// Measured network-step times on the reference machine (8 cores, 16 GB), in seconds,
-// for n genes after filtering with 60 samples. Log-log interpolation between points.
-// The range is 0.7x to 1.5x of the estimate. This is a rough guide, not a guarantee.
-const NETWORK_POINTS: [number, number][] = [[4000, 2], [8000, 13], [12000, 36], [18000, 153]]
+// Timings from this browser, used to scale the reference model.
+const timings = ref<NetworkTiming[]>(loadTimings())
 
-function networkEstimate(g: number): number {
-  const pts = NETWORK_POINTS
-  if (g <= pts[0][0]) return pts[0][1] * Math.pow(g / pts[0][0], 2.5)
-  const last = pts[pts.length - 1]
-  if (g >= last[0]) return last[1] * Math.pow(g / last[0], 3.6)
-  for (let i = 0; i < pts.length - 1; i++) {
-    const [x0, y0] = pts[i]
-    const [x1, y1] = pts[i + 1]
-    if (g >= x0 && g <= x1) {
-      const t = (Math.log(g) - Math.log(x0)) / (Math.log(x1) - Math.log(x0))
-      return Math.exp(Math.log(y0) + t * (Math.log(y1) - Math.log(y0)))
-    }
-  }
-  return last[1]
+// Genes actually used by this network run: n_keep is what the user asked for,
+// but the filter step may keep fewer genes. The filter result is preferred.
+function currentGeneCount(): number {
+  const final = Number((store.results?.filter as { n_genes_final?: number } | undefined)?.n_genes_final)
+  if (Number.isFinite(final) && final > 0) return final
+  const keep = Number(store.draft?.filter?.n_keep)
+  return Number.isFinite(keep) && keep > 0 ? keep : 0
 }
+
+// A network run is timed from the moment it starts until the next state where
+// it is done. Nothing is recorded if the step ends in error or is cancelled.
+let pendingNetwork: { g: number; at: number } | null = null
+
+watch(() => [store.busy, runningStep.value] as const, ([busy, step]) => {
+  if (busy && step === 'network' && !pendingNetwork) {
+    const g = currentGeneCount()
+    pendingNetwork = g > 0 ? { g, at: Date.now() } : null
+    return
+  }
+  if (!busy && pendingNetwork) {
+    const p = pendingNetwork
+    pendingNetwork = null
+    if (store.current?.state.steps?.network?.status !== 'done') return
+    const sec = Math.round((Date.now() - p.at) / 1000)
+    if (sec > 0) timings.value = saveTiming(p.g, sec)
+  }
+}, { immediate: true })
 
 const estimateSec = computed<number | null>(() => {
   if (runningStep.value !== 'network') return null
-  const g = Number(store.draft?.filter?.n_keep)
-  if (!Number.isFinite(g) || g <= 0) return null
-  return networkEstimate(g)
+  const g = currentGeneCount()
+  if (g <= 0) return null
+  return calibratedEstimate(g, timings.value)
 })
+
+const calibrated = computed(() => timings.value.length > 0)
 
 function fmt(sec: number): string {
   const s = Math.max(0, Math.round(sec))
@@ -78,18 +95,17 @@ const elapsedText = computed(() => text(`已用 ${fmt(elapsedSec.value)}`, `Elap
 const etaText = computed<string>(() => {
   const est = estimateSec.value
   if (est == null) return ''
-  const low = est * 0.7
-  const high = est * 1.5
-  if (elapsedSec.value >= high) {
+  const r = remainingRange(est, elapsedSec.value)
+  if (r.over) {
     return text('已超过预计时间，仍在计算（可以继续等待或取消）', 'Past the estimate; still running (wait or cancel)')
   }
-  const remLow = Math.max(0, low - elapsedSec.value)
-  const remHigh = Math.max(0, high - elapsedSec.value)
   return text(
-    `预计还需约 ${fmt(remLow)}–${fmt(remHigh)}`,
-    `Estimated remaining ${fmt(remLow)}–${fmt(remHigh)}`,
+    `预计还需约 ${fmt(r.low)}–${fmt(r.high)}`,
+    `Estimated remaining ${fmt(r.low)}–${fmt(r.high)}`,
   )
 })
+
+const calibratedHint = computed(() => (calibrated.value && etaText.value ? text('（按本机历史校准）', '(calibrated to this machine)') : ''))
 </script>
 
 <template>
@@ -105,9 +121,9 @@ const etaText = computed<string>(() => {
           <div class="progress-bar progress-bar-striped progress-bar-animated" :style="{ width: pct + '%' }"></div>
         </div>
         <div class="text-muted small mt-2 text-truncate">{{ message || '…' }}</div>
-        <div class="d-flex small mt-1 text-muted">
+        <div class="d-flex small mt-1 text-muted flex-wrap gap-2">
           <span>{{ elapsedText }}</span>
-          <span v-if="etaText" class="ms-auto">{{ etaText }}</span>
+          <span v-if="etaText" class="ms-auto">{{ etaText }}<span v-if="calibratedHint" class="ms-1">{{ calibratedHint }}</span></span>
         </div>
       </div>
     </div>

@@ -25,6 +25,11 @@ format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Run progress overlay shows elapsed time for every step and an estimated remaining
   range for the network step (frontend only; no change to computation). Past the
   estimate it reports that the run is taking longer than expected.
+- Network-step estimates are calibrated from this browser's completed runs
+  (`localStorage` key `rswgcna.networkTimings`, last 20 samples, scale clamped to
+  0.2–5). Frontend only; no change to the worker or results.
+- `pnpm run check:eta` asserts the estimate and calibration functions
+  (`frontend/scripts/check-network-eta.mjs`, 20 checks).
 
 ### Changed
 
