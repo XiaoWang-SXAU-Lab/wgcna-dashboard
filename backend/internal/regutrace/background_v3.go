@@ -304,6 +304,15 @@ func (m *Manager) ExportBackground(ctx context.Context, id string, scopes ...str
 	// Match the target-list non-overlapping per-motif site gate. The unfiltered
 	// export option was removed; every exported background is filtered.
 	args = append(args, "--min-sites", "2", "--site-count", "independent")
+	// T3: if decoy-calibrated thresholds were produced for this job, let the
+	// background builder apply per-motif t (site p-value filter) and k
+	// (independent-site gate) instead of only the global gate above.
+	if thresholdsPath := filepath.Join(dir, "motif_thresholds.tsv"); func() bool {
+		_, err := os.Stat(thresholdsPath)
+		return err == nil
+	}() {
+		args = append(args, "--thresholds", thresholdsPath)
+	}
 	if referencePackDir != "" {
 		candidate := firstExisting(packMetadataPath(referencePackDir, "specificity_groups"), filepath.Join(referencePackDir, "motif-specificity-groups.tsv"))
 		if _, err := os.Stat(candidate); err == nil {
