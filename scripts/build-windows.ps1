@@ -8,7 +8,7 @@ param(
     [string]$PackSource,
     [string]$ToolSource,
     [string[]]$PackNames = @(
-        'plant-jaspar-2024-rbh'
+        'plant-pfam-jaspar-v1'
     ),
     [switch]$Launch
 )
@@ -149,4 +149,3 @@ try {
 } finally {
     foreach ($name in $variables) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
 }
-

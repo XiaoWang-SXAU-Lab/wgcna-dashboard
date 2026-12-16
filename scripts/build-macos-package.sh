@@ -47,7 +47,7 @@ cp "$dashboard/packaging/icon.icns" "$resources/icon.icns"
 plutil -replace CFBundleVersion -string "$version" "$bundle/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$bundle/Contents/Info.plist"
 
-read -r -a pack_names <<< "${WGCNA_PACK_NAMES:-plant-jaspar-2024-rbh}"
+read -r -a pack_names <<< "${WGCNA_PACK_NAMES:-plant-pfam-jaspar-v1}"
 python3 "$dashboard/scripts/bundle-regutrace-assets-macos.py" \
   --output "$resources" \
   --pack-source "$pack_source" \

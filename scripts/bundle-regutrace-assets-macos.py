@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 DEFAULT_PACKS = [
-    "plant-jaspar-2024-rbh",
+    "plant-pfam-jaspar-v1",
 ]
 
 
@@ -236,12 +236,20 @@ def main() -> None:
         notices.append(f"- {pack['key']}: {pack['species']}. {pack['motif_scope']}".rstrip())
     notices += [
         "",
-        "JASPAR matrices are distributed under CC BY 4.0",
-        "(https://creativecommons.org/licenses/by/4.0/); cite JASPAR 2024 and the",
-        "original matrix sources. Family rules and reference maps are derived from",
-        "AnimalTFDB (http://bioinfo.life.hust.edu.cn/AnimalTFDB/) and PlantTFDB",
-        "(http://planttfdb.gao-lab.org/); cite those resources. Pack manifests record",
-        "the pack version and SHA-256 checksums; ReguTrace verifies them before scanning.",
+        "The bundled ReguTrace plant reference pack plant-pfam-jaspar-v1 is assembled from:",
+        "- Pfam 39.0 domain HMMs, CC0 1.0 (https://www.ebi.ac.uk/interpro/); cite the Pfam consortium.",
+        "- Self-authored ReguTrace plant TF family rules (regutrace-plant-pfam-rules-1.0);",
+        "  no PlantTFDB, PlantTFHunter, TAPscan Genome Zoo, or Plant-TFClass data or code is bundled.",
+        "- JASPAR 2024 CORE plants matrices and metadata, CC BY 4.0",
+        "  (https://creativecommons.org/licenses/by/4.0/); cite JASPAR 2024,",
+        "  Rauluseviciute et al., Nucleic Acids Res 52(D1):D174-D182, doi:10.1093/nar/gkad1059.",
+        "- UniProt release 2026_04 donor protein sequences, CC BY 4.0",
+        "  (https://www.uniprot.org/help/license); cite the UniProt Consortium.",
+        "",
+        "Full attribution, modification notes, licenses and per-file provenance are in",
+        "packs/plant-pfam-jaspar-v1/NOTICE.txt, README.md, manifest.json and provenance/.",
+        "Pack manifests record the pack version and SHA-256 checksums; ReguTrace verifies",
+        "them before scanning.",
         "",
     ]
     (output / "THIRD_PARTY_NOTICES.md").write_text("\n".join(notices), encoding="utf-8")
