@@ -204,4 +204,4 @@ Windows (PowerShell):
 
 ### Plant ReguTrace workflow
 
-Upload the genome, GFF3, CDS or protein FASTA, and gene annotations to run the plant workflow. ReguTrace uses PlantTFHunter family rules, transfers JASPAR matrices through same-family reciprocal protein best hits, then scans local promoters. See the [plant workflow and HF1 results](docs/REGUTRACE-PLANT-WORKFLOW.md).
+Upload the genome, GFF3, CDS or protein FASTA, and gene annotations to run the plant workflow. ReguTrace uses the license-clean `plant-pfam-jaspar-v1` reference pack (Pfam 39.0 HMMs + self-authored plant TF family rules + JASPAR 2024 CORE plants matrices + rebuilt UniProt donors), transfers matrices through same-family reciprocal whole-protein best hits, then scans local promoters. See the [plant workflow and default-relation contract](docs/REGUTRACE-PLANT-WORKFLOW.md).

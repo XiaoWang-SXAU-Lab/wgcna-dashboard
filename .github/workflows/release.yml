@@ -85,7 +85,7 @@ jobs:
           PACKS_URL: ${{ vars.RSWGCNA_REFERENCE_PACKS_URL }}
         run: |
           if [ -z "$PACKS_URL" ]; then
-            echo 'Set repository variable RSWGCNA_REFERENCE_PACKS_URL to a ZIP of the four pack directories.' >&2
+            echo 'Set repository variable RSWGCNA_REFERENCE_PACKS_URL to a ZIP of the license-clean plant-pfam-jaspar-v1 pack directory.' >&2
             exit 1
           fi
           mkdir -p build/macos/pack-source
@@ -98,6 +98,7 @@ jobs:
       - name: Assemble app, sign, and create DMG
         run: |
           WGCNA_PACK_SOURCE="$PWD/build/macos/pack-source" \
+          WGCNA_PACK_NAMES="plant-pfam-jaspar-v1" \
           WGCNA_TOOL_SOURCE="$PWD/build/macos/tools" \
           WGCNA_R_FRAMEWORK="/Library/Frameworks/R.framework" \
           WGCNA_OUTPUT_DIR="$PWD/build/macos" \
@@ -233,7 +234,7 @@ jobs:
           TOOLS_URL: ${{ vars.RSWGCNA_WIN_TOOLS_URL }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:PACKS_URL) -or [string]::IsNullOrWhiteSpace($env:TOOLS_URL)) {
-            throw 'Set repository variables RSWGCNA_REFERENCE_PACKS_URL (four pack directories) and RSWGCNA_WIN_TOOLS_URL (hmmer-win + blast-win, including Cygwin source/license).'
+            throw 'Set repository variables RSWGCNA_REFERENCE_PACKS_URL (ZIP containing the license-clean plant-pfam-jaspar-v1 pack directory) and RSWGCNA_WIN_TOOLS_URL (hmmer-win + blast-win, including Cygwin source/license).'
           }
           $root = Join-Path $env:GITHUB_WORKSPACE 'regutrace-assets'
           New-Item -ItemType Directory -Path $root -Force | Out-Null
@@ -241,7 +242,7 @@ jobs:
           Invoke-WebRequest -Uri $env:TOOLS_URL -OutFile (Join-Path $root 'tools.zip')
           Expand-Archive -LiteralPath (Join-Path $root 'packs.zip') -DestinationPath (Join-Path $root 'pack-source') -Force
           Expand-Archive -LiteralPath (Join-Path $root 'tools.zip') -DestinationPath (Join-Path $root 'tool-source') -Force
-          foreach ($name in @('plant-jaspar-2024-rbh')) {
+          foreach ($name in @('plant-pfam-jaspar-v1')) {
             if (-not (Test-Path -LiteralPath (Join-Path $root "pack-source/$name/manifest.json"))) {
               throw "pack archive is missing $name/manifest.json"
             }
@@ -251,7 +252,7 @@ jobs:
               throw "tool archive is missing $name/"
             }
           }
-          ./scripts/bundle-regutrace-assets.ps1 -Output dist-windows -PackSource (Join-Path $root 'pack-source') -ToolSource (Join-Path $root 'tool-source')
+          ./scripts/bundle-regutrace-assets.ps1 -Output dist-windows -PackSource (Join-Path $root 'pack-source') -ToolSource (Join-Path $root 'tool-source') -PackNames 'plant-pfam-jaspar-v1'
 
       - name: Check SignPath configuration
         id: signpath
@@ -327,7 +328,7 @@ jobs:
             exe_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'rsWGCNA.exe') -Algorithm SHA256).Hash
             worker_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'rs-wgcna-worker.exe') -Algorithm SHA256).Hash
             regutrace_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'regutrace.exe') -Algorithm SHA256).Hash
-            packs = @('plant-jaspar-2024-rbh')
+            packs = @('plant-pfam-jaspar-v1')
             tools_manifest_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'tools/manifest.json') -Algorithm SHA256).Hash
             third_party_notices_sha256 = (Get-FileHash -LiteralPath (Join-Path $output 'THIRD_PARTY_NOTICES.md') -Algorithm SHA256).Hash
           }

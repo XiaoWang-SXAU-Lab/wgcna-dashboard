@@ -5,7 +5,7 @@
 #   rsWGCNA rs-wgcna-worker regutrace
 #
 # Required environment:
-#   WGCNA_PACK_SOURCE   directory containing the four reference pack directories
+#   WGCNA_PACK_SOURCE   directory containing the license-clean plant-pfam-jaspar-v1 pack
 #   WGCNA_TOOL_SOURCE   directory produced by prepare-macos-regutrace-tools.sh
 # Optional:
 #   WGCNA_R_FRAMEWORK   path to R.framework to embed

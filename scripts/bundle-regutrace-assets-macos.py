@@ -122,6 +122,15 @@ def main() -> None:
 
     pack_scopes: list[dict[str, str]] = []
     pack_readme = ["# Bundled ReguTrace reference packs", ""]
+    clean_pack = "plant-pfam-jaspar-v1"
+    if not args.pack_names:
+        fail(f"at least one reference pack is required; the only releasable pack is {clean_pack}")
+    for name in args.pack_names:
+        if name != clean_pack:
+            fail(
+                f"pack '{name}' is not the license-clean release pack; only '{clean_pack}' may be bundled. "
+                "The old plant-jaspar-2024-rbh pack is tainted and must not be distributed."
+            )
     for name in args.pack_names:
         source = pack_source / name
         manifest_path = source / "manifest.json"
@@ -130,6 +139,11 @@ def main() -> None:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not str(manifest.get("pack_version", "")).strip():
             fail(f"reference pack has empty pack_version: {manifest_path}")
+        if str(manifest.get("pack_version", "")) != name:
+            fail(
+                f"reference pack directory name '{name}' does not match manifest.pack_version "
+                f"'{manifest.get('pack_version')}'"
+            )
         destination = packs_out / name
         if destination.exists():
             shutil.rmtree(destination)

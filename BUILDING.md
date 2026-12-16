@@ -39,8 +39,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1 `
   -RSource C:\path\to\R
 ```
 
-`-PackSource` 目录下应有四个 pack 子目录（plant / nematode r2 / drosophila /
-yeast），`-ToolSource` 下应有：
+`-PackSource` 目录下应有 release 用的 license-clean pack 子目录
+`plant-pfam-jaspar-v1/`（Pfam 39.0 HMM CC0 + 自写植物 TF rules + JASPAR 2024 CC BY 4.0
++ UniProt donors；旧 `plant-jaspar-2024-rbh` 为 PlantTFDB 派生、tainted，bundler 会拒绝打包）。
+`-ToolSource` 下应有：
 `hmmer-win\{hmmsearch.exe,cygwin1.dll,LICENSE,CYGWIN-LICENSE.txt,cygwin-3.3.3-source.tar.xz}`
 和 `blast-win\{blastp.exe,nghttp2.dll,LICENSE,NGHTTP2-LICENSE.txt}`。
 Cygwin 源码归档必须与 `cygwin1.dll` 的 3.3.3 版本对应，供 GPL/LGPL 再分发使用。
@@ -53,7 +55,7 @@ pack 模式启动时 `regutrace pipeline` 再验证 pack manifest/SHA-256。正�
 设置 `WGCNA_REGUTRACE_PACKS`、`WGCNA_HMMERSEARCH`、`WGCNA_BLASTP`。
 
 GitHub release workflow 通过仓库变量取资产：`RSWGCNA_REFERENCE_PACKS_URL` 指向包含
-四个 pack 目录的 ZIP；Windows 还需要 `RSWGCNA_WIN_TOOLS_URL`，指向根目录含
+`plant-pfam-jaspar-v1/` 的 pack-source ZIP；Windows 还需要 `RSWGCNA_WIN_TOOLS_URL`，指向根目录含
 `hmmer-win/` 和 `blast-win/` 的 ZIP（含 Cygwin 源码与全部许可证）。未配置时
 workflow 会在打包前明确失败，避免产出缺少 pack/tools 的安装器。可用：
 
@@ -107,7 +109,7 @@ bash scripts/build-macos.sh
 # 1) 准备 macOS HMMER 3.4 + NCBI BLAST+ 2.17.0+ 及许可证
 bash scripts/prepare-macos-regutrace-tools.sh "$HOME/regutrace-mac-tools"
 
-# 2) 准备与 Windows 相同的四个参考 pack 目录（如通过同步盘复制 pack-source）
+# 2) 准备与 Windows 相同的 license-clean pack 目录（plant-pfam-jaspar-v1；如通过同步盘复制 pack-source）
 
 # 3) 组装 .app，加入 Contents/Resources/{packs,tools}，嵌入 R.framework，签名并生成 DMG
 APP_DIR="$(cat "$HOME/Library/Caches/rsWGCNA-build/macos/latest-app.txt")"
@@ -125,9 +127,9 @@ bash scripts/build-macos-package.sh "$APP_DIR"
 
 **验证状态（2026-11-16）**：Windows 已完成干净安装和浏览器流程验收；macOS
 打包脚本已写好并通过 shell/Python 语法检查，但尚未在 Mac 实机运行、签名验证或
-安装 DMG。需要在 Mac 上执行上述三步并完成酵母/果蝇 pack 流程后才能标记通过。
+安装 DMG。需要在 Mac 上执行上述三步并完成 `plant-pfam-jaspar-v1` pack 流程后才能标记通过。
 
-GitHub macOS job 使用 `RSWGCNA_REFERENCE_PACKS_URL` 下载四个 pack，随后运行
+GitHub macOS job 使用 `RSWGCNA_REFERENCE_PACKS_URL` 下载 `plant-pfam-jaspar-v1` pack，随后运行
 `prepare-macos-regutrace-tools.sh` 和 `build-macos-package.sh`；未配置 pack URL
 时会在打包前明确失败。
 

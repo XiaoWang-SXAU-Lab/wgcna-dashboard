@@ -36,6 +36,15 @@ New-Item -ItemType Directory -Path $toolsOut -Force | Out-Null
 
 $packReadme = @('# Bundled ReguTrace reference packs', '')
 $packScopes = @()
+$cleanPack = 'plant-pfam-jaspar-v1'
+if ($PackNames.Count -eq 0) {
+    throw "at least one reference pack is required; the only releasable pack is $cleanPack"
+}
+foreach ($name in $PackNames) {
+    if ($name -ne $cleanPack) {
+        throw "pack '$name' is not the license-clean release pack; only '$cleanPack' may be bundled. The old plant-jaspar-2024-rbh pack is tainted and must not be distributed."
+    }
+}
 foreach ($name in $PackNames) {
     $source = Join-Path $PackSource $name
     $manifestPath = Join-Path $source 'manifest.json'
@@ -45,6 +54,9 @@ foreach ($name in $PackNames) {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     if ([string]::IsNullOrWhiteSpace($manifest.pack_version)) {
         throw "reference pack has empty pack_version: $manifestPath"
+    }
+    if ([string]$manifest.pack_version -ne $name) {
+        throw "reference pack directory name '$name' does not match manifest.pack_version '$($manifest.pack_version)'"
     }
     $destination = Join-Path $packsOut $name
     Copy-Item -LiteralPath $source -Destination $destination -Recurse -Force
