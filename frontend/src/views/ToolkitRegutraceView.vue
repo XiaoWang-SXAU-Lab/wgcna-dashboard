@@ -74,8 +74,10 @@ const fallbackLibraries: Record<string, { name: string; count: number }> = {
   plants: { name: 'JASPAR 2024 CORE plants (non-redundant)', count: 805 },
 }
 
-const promoterLen = ref(1000)
-const downstream = ref(0)
+// Default promoter window is TSS -500/+100 (PlantRegMap style), matching the
+// backend defaults, the CLI defaults and the final default relations table.
+const promoterLen = ref(500)
+const downstream = ref(100)
 const pvalue = ref(1e-4)
 const background = ref<[number, number, number, number]>([0.25, 0.25, 0.25, 0.25])
 const backgroundMode = ref<'uniform' | 'empirical'>('empirical')
@@ -665,8 +667,8 @@ function applyStrategy(next: Strategy) {
     presetPolicy.value = 'all'
   }
   if (next !== 'custom') {
-    promoterLen.value = 1000
-    downstream.value = 0
+    promoterLen.value = 500
+    downstream.value = 100
     pvalue.value = 1e-4
     // Presets use the calibrated null. A uniform i.i.d. background is only
     // meaningful for reproducing jobs run before this default changed.
@@ -718,7 +720,15 @@ function onPackChange() {
   const pack = selectedPack.value
   if (pack) {
     scanMode.value = 'pack'
-    if (pack.promoter_len) promoterLen.value = pack.promoter_len
+    // Only a pack that declares BOTH upstream and downstream gets to override
+    // the built-in -500/+100 default. Legacy packs only carry a stale
+    // promoter_len=1000 (from the old 1 kb default); ignore that single field
+    // so the default window stays 500/100. Users can still override either
+    // value explicitly in Advanced.
+    if (pack.promoter_len && pack.downstream != null) {
+      promoterLen.value = pack.promoter_len
+      downstream.value = pack.downstream
+    }
     if (pack.pvalue) pvalue.value = pack.pvalue
   }
   resetJob()
@@ -1159,8 +1169,8 @@ function presetForJob(j: RegutraceJob): Strategy {
   // run before the calibrated default existed used `uniform`, jobs after it use
   // `empirical`, and both should still be labelled with the preset that ran.
   const matchesPreset =
-    p.promoter_len === 1000 &&
-    (p.downstream ?? 0) === 0 &&
+    p.promoter_len === 500 &&
+    (p.downstream ?? 0) === 100 &&
     Math.abs((p.pvalue ?? 0) - 1e-4) < 1e-12 &&
     uniform &&
     !p.include_single_domain_fallback &&
@@ -1564,6 +1574,9 @@ onBeforeUnmount(() => {
           <span v-if="!summary.site_only" class="rt-tag" :class="priorReady ? 'rt-tag-ok' : 'rt-tag-warn'">
             {{ priorReady ? text('可用于 WGCNA prior', 'Prior-ready') : text('仅 motif 候选，不可作 prior', 'Motif-only; not a prior') }}
           </span>
+          <span v-if="job" class="rt-tag" :title="text('本次运行的默认 promoter window：TSS 上游 500 bp / 下游 100 bp（PlantRegMap 风格）；可在高级设置中覆盖。', 'Promoter window of this run: 500 bp upstream / 100 bp downstream of TSS (PlantRegMap style); overridable in Advanced.')">
+            {{ text('Promoter window', 'Promoter window') }}: TSS -{{ job.params.promoter_len }}/+{{ job.params.downstream }}
+          </span>
         </div>
         <div class="rt-figs">
           <div class="rt-fig">
@@ -1690,6 +1703,13 @@ onBeforeUnmount(() => {
         <div class="col-6 col-md-4"><div class="stat-tile"><div class="stat-value">{{ (summary.tfs_with_targets ?? 0).toLocaleString() }}</div><div class="stat-label">{{ text('有候选靶标的 TF', 'TFs with candidate targets') }}</div></div></div>
         <div class="col-6 col-md-4"><div class="stat-tile"><div class="stat-value">{{ (summary.genes ?? 0).toLocaleString() }}</div><div class="stat-label">{{ text('扫描的启动子', 'Promoters scanned') }}</div></div></div>
       </div>
+      <p v-show="resultTab === 'overview'" class="small text-muted mb-2">
+        <i class="bi bi-bounding-box me-1"></i>
+        <b>{{ text('Promoter window', 'Promoter window') }}:</b> TSS -{{ job?.params.promoter_len ?? 500 }}/+{{ job?.params.downstream ?? 100 }}
+        ({{ text('上游', 'upstream') }} {{ job?.params.promoter_len ?? 500 }} bp / {{ text('下游', 'downstream') }} {{ job?.params.downstream ?? 100 }} bp)
+        · {{ text('默认 500+100（PlantRegMap 风格）；修改会改变 per-motif 阈值与宽谱名单，不能与 1 kb 结果直接比较，也不能跨 window 混用。', 'Default 500+100 (PlantRegMap style); changing it changes per-motif thresholds and broad lists, so results are not comparable to 1 kb and must not be mixed across windows.') }}
+        · {{ text('window 同时写入 scan manifest 与 background manifest（promoter_definition）。', 'The window is recorded in the scan manifest and background manifest (promoter_definition).') }}
+      </p>
       <details v-show="resultTab === 'overview'" class="mb-3">
         <summary class="small text-muted">{{ text('技术细节：原始规模', 'Technical details: raw magnitudes') }}</summary>
         <div class="row g-2 mt-2 small text-muted">

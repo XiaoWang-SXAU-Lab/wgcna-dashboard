@@ -173,6 +173,7 @@ func (m *Manager) ExportMetadata(id, kind, mode string) (string, string, error) 
 			"promoter_definition": map[string]any{
 				"upstream_bp": js.Params.PromoterLen, "downstream_bp": js.Params.Downstream,
 				"strand_mode": "both",
+				"window":      fmt.Sprintf("TSS -%d/+%d", js.Params.PromoterLen, js.Params.Downstream),
 			},
 			"scan": map[string]any{
 				"pvalue": js.Params.PValue, "background_mode": js.Params.BackgroundMode,

@@ -156,6 +156,7 @@ func receiveTFUpload(w http.ResponseWriter, r *http.Request) (string, string, er
 type tfTargetUpstreamRow struct {
 	TFID              string   `json:"tf_id"`
 	TFSymbol          string   `json:"tf_symbol"`
+	Family            string   `json:"family,omitempty"`
 	ModuleTargets     int      `json:"module_targets"`
 	NSites            int      `json:"n_sites"`
 	BestP             *float64 `json:"best_p"`
@@ -170,6 +171,26 @@ type tfTargetUpstreamRow struct {
 	SharedGroupTFs    int      `json:"shared_group_tfs"`
 	TFInNetwork       bool     `json:"tf_in_network"`
 	ModuleCorrelation *float64 `json:"module_correlation"`
+	// Final default/extended relations fields (REGUTRACE-DEFAULT-SCHEME §3).
+	// Legacy raw-pairs rows leave these empty/null.
+	MotifID           string   `json:"motif_id,omitempty"`
+	MotifName         string   `json:"motif_name,omitempty"`
+	EvidenceLevel     string   `json:"evidence_level,omitempty"`
+	BestScore         *float64 `json:"best_score,omitempty"`
+	MotifThresholdT   *float64 `json:"motif_threshold_t,omitempty"`
+	MappingStatus     string   `json:"mapping_status,omitempty"`
+	MappingTier       string   `json:"mapping_tier,omitempty"`
+	SiteTier          string   `json:"site_tier,omitempty"`
+	ConfidenceLabel   string   `json:"confidence_label,omitempty"`
+	StatWeight        *float64 `json:"stat_weight,omitempty"`
+	NSupportingMotifs *int     `json:"n_supporting_motifs,omitempty"`
+	TargetFraction    *float64 `json:"target_fraction,omitempty"`
+	Truncated         *bool    `json:"truncated,omitempty"`
+	NTargetsBeforeCap *int     `json:"n_targets_before_cap,omitempty"`
+	Broad             *bool    `json:"broad,omitempty"`
+	ClusterID         *string  `json:"cluster_id,omitempty"`
+	IsRepresentative  *bool    `json:"is_representative,omitempty"`
+	ExcludedReason    *string  `json:"excluded_reason,omitempty"`
 }
 
 // tfTargetUpstream aggregates the imported prior over a module gene list.
@@ -183,6 +204,11 @@ func (h *ProjectHandler) tfTargetUpstream(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Genes  []string `json:"genes"`
 		Module string   `json:"module"`
+		// include_extended selects the explicit ≤10% layer (never merged into
+		// default). allow_legacy_prior is an explicit audit/test opt-in for an
+		// old raw pairs DB; the default path rejects it.
+		IncludeExtended  bool `json:"include_extended"`
+		AllowLegacyPrior bool `json:"allow_legacy_prior"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
 	if err := dec.Decode(&req); err != nil {
@@ -194,7 +220,7 @@ func (h *ProjectHandler) tfTargetUpstream(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if req.Module != "" {
-		h.modulePriorAnalysis(w, r, s, req.Module)
+		h.modulePriorAnalysis(w, r, s, req.Module, modulePriorOptions{IncludeExtended: req.IncludeExtended, AllowLegacyPrior: req.AllowLegacyPrior})
 		return
 	}
 	seen := map[string]struct{}{}

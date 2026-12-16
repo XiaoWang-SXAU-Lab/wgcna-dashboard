@@ -149,7 +149,7 @@ async function excludeSelected() {
       <fieldset :disabled="store.busy" class="vstack gap-3">
         <label v-for="[role, label] in roles" :key="role" class="small">{{ label }} <i v-if="store.current.state.inputs[role]" class="bi bi-check-circle text-success"></i>
           <input type="file" :accept="acceptFor(role)" class="form-control form-control-sm mt-1" @change="upload(role, $event)" />
-          <span v-if="role === 'tf_target'" class="d-block text-muted mt-1">{{ text('可选；支持 SQLite、TSV/CSV 或 gzip。导入后会转成项目内 SQLite，不影响现有 WGCNA 步骤。', 'Optional; SQLite, TSV/CSV or gzip. Converted to project SQLite and does not invalidate existing WGCNA steps.') }}</span>
+          <span v-if="role === 'tf_target'" class="d-block text-muted mt-1">{{ text('可选；默认请导入 ReguTrace final tf_target_relations.db（默认表 260 TF / 237,311 pairs；可显式切 extended 365 TF / 447,311 pairs）。不要导入 raw background*.db：旧 raw pairs 库不再作为默认 prior，会被拒绝并提示改导 final DB。TSV/CSV 仅作旧 raw pairs legacy（默认同样拒绝）；导入不影响现有 WGCNA 步骤。', 'Optional; import the ReguTrace final tf_target_relations.db by default (default table 260 TFs / 237,311 pairs; explicit extended 365 TFs / 447,311 pairs). Do NOT import a raw background*.db: legacy raw pairs are no longer accepted as the default prior and are rejected with a prompt to import the final DB. TSV/CSV remain legacy raw pairs (also rejected by default); importing does not invalidate existing WGCNA steps.') }}</span>
         </label>
         <label>{{ text('数据类型', 'Data type') }}
           <select v-model="store.draft.filter.data_type" class="form-select">

@@ -668,6 +668,7 @@ export interface RegutraceReferencePackInfo {
   motif_scope?: string
   tools?: Record<string, string>
   promoter_len?: number
+  downstream?: number
   pvalue?: number
   gene_biotype?: string
 }
@@ -1451,10 +1452,12 @@ export function regutraceExportUrl(
 export interface TfTargetUpstreamRow {
   tf_id: string
   tf_symbol: string
+  family?: string
   module_targets: number
   n_sites: number
   best_p?: number | null
   evidence_levels?: string
+  evidence_level?: string
   background_targets?: number
   expected_targets?: number | null
   fold_enrichment?: number | null
@@ -1465,6 +1468,78 @@ export interface TfTargetUpstreamRow {
   shared_group_tfs?: number
   tf_in_network?: boolean
   module_correlation?: number | null
+  // Final ReguTrace default/extended relations fields (DEFAULT-SCHEME §3).
+  motif_id?: string
+  motif_name?: string
+  best_score?: number | null
+  motif_threshold_t?: number | null
+  mapping_status?: string
+  mapping_tier?: string
+  site_tier?: string
+  confidence_label?: 'high' | 'medium' | 'low' | string
+  stat_weight?: number | null
+  n_supporting_motifs?: number | null
+  target_fraction?: number | null
+  truncated?: boolean | null
+  n_targets_before_cap?: number | null
+  broad?: boolean | null
+  cluster_id?: string | null
+  is_representative?: boolean | null
+  excluded_reason?: string | null
+}
+
+export interface RegulatoryEdge {
+  tf_id: string
+  tf_symbol?: string
+  family?: string
+  target_id: string
+  target_symbol?: string
+  motif_id?: string
+  motif_name?: string
+  evidence_level?: string
+  mapping_status?: string
+  mapping_tier?: string
+  site_tier?: string
+  confidence_label?: 'high' | 'medium' | 'low' | string
+  stat_weight?: number | null
+  n_sites?: number | null
+  n_supporting_motifs?: number | null
+  best_p?: number | null
+  best_score?: number | null
+  motif_threshold_t?: number | null
+  target_fraction?: number | null
+  truncated?: boolean | null
+  n_targets_before_cap?: number | null
+  target_rank?: number | null
+}
+
+export interface ModulePriorLayerInfo {
+  key?: string
+  tf_count?: number
+  pair_count?: number
+  promoter_upstream?: number | null
+  promoter_downstream?: number | null
+  alpha?: number | null
+  max_target_fraction?: number | null
+  target_cap?: number | null
+  min_sites?: number | null
+  mapping_policy?: string
+  rules_version?: string
+  method_version?: string
+  confidence_policy?: string
+  target_fraction_denominator?: number | null
+}
+
+export interface ModulePriorLayerCounts {
+  tf_count: number
+  pair_count: number
+}
+
+export interface ModulePriorCoverage {
+  module_genes: number
+  covered_genes: number
+  fraction: number
+  scanned_module_genes?: number
 }
 export interface ModulePriorAnalysis {
   gene_count: number
@@ -1477,13 +1552,28 @@ export interface ModulePriorAnalysis {
   correlation_available?: boolean
   provenance?: Record<string, string>
   warnings?: string[]
+  prior_layer?: 'default' | 'extended' | 'legacy' | string
+  include_extended?: boolean
+  layer?: ModulePriorLayerInfo | null
+  layer_counts?: Record<string, ModulePriorLayerCounts>
+  excluded?: Record<string, number> | null
+  catalogue_available?: boolean
+  catalogue_tf_count?: number
+  module_coverage?: ModulePriorCoverage | null
+  edges?: RegulatoryEdge[] | null
+  edges_truncated?: boolean
 }
 
-export async function getTfTargetUpstream(id: string, genes: string[], module?: string): Promise<ModulePriorAnalysis> {
+export async function getTfTargetUpstream(
+  id: string,
+  genes: string[],
+  module?: string,
+  opts: { includeExtended?: boolean } = {},
+): Promise<ModulePriorAnalysis> {
   const res = await fetch(`${BASE}/projects/${id}/tf-target/upstream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ genes, module }),
+    body: JSON.stringify({ genes, module, include_extended: !!opts.includeExtended }),
   })
   if (!res.ok) throw new Error(await res.text())
   return res.json()

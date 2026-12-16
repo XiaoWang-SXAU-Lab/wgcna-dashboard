@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/XiaoWang-SXAU-Lab/wgcna-dashboard/internal/regutrace"
@@ -25,12 +27,24 @@ type modulePriorResponse struct {
 	CorrelationAvailable  bool                  `json:"correlation_available"`
 	Provenance            map[string]string     `json:"provenance"`
 	Warnings              []string              `json:"warnings"`
+	// Final relations layer contract (see module_prior_contract.go). Default
+	// queries read tf_target_relations; extended is explicit and never merged.
+	PriorLayer         string                            `json:"prior_layer"`
+	IncludeExtended    bool                              `json:"include_extended"`
+	Layer              *modulePriorLayer                 `json:"layer,omitempty"`
+	LayerCounts        map[string]modulePriorLayerCounts `json:"layer_counts,omitempty"`
+	Excluded           map[string]int                    `json:"excluded"`
+	CatalogueAvailable bool                              `json:"catalogue_available"`
+	CatalogueTFCount   int                               `json:"catalogue_tf_count,omitempty"`
+	ModuleCoverage     *modulePriorCoverage              `json:"module_coverage,omitempty"`
+	Edges              *[]regulatoryEdge                 `json:"edges,omitempty"`
+	EdgesTruncated     bool                              `json:"edges_truncated,omitempty"`
 }
 
 // The module and test universe are derived from the committed, current network,
 // never accepted as arbitrary client gene lists. Expression evidence is the
 // existing signed kME to this module, only when module_trait is current.
-func (h *ProjectHandler) modulePriorAnalysis(w http.ResponseWriter, r *http.Request, s *projectSession, module string) {
+func (h *ProjectHandler) modulePriorAnalysis(w http.ResponseWriter, r *http.Request, s *projectSession, module string, opts modulePriorOptions) {
 	s.mu.Lock()
 	before := s.p.Snapshot()
 	validity := s.p.Validity(h.engine)
@@ -126,16 +140,29 @@ func (h *ProjectHandler) modulePriorAnalysis(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	cmd := exec.CommandContext(r.Context(), bin, "module-prior", "--db", db, "--targets", targets, "--universe", universe, "--out", out)
+	args := modulePriorCLIArgs(db, targets, universe, out, opts)
+	cmd := exec.CommandContext(r.Context(), bin, args...)
 	subproc.HideWindow(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		http.Error(w, fmt.Sprintf("module candidate analysis: %s", strings.TrimSpace(string(output))), http.StatusBadRequest)
+		msg := modulePriorFailureMessage(string(output), opts)
+		if msg == "" {
+			msg = err.Error()
+		}
+		http.Error(w, fmt.Sprintf("module candidate analysis: %s", msg), http.StatusBadRequest)
 		return
 	}
 	data, err := os.ReadFile(out)
 	var response modulePriorResponse
 	if err != nil || json.Unmarshal(data, &response) != nil {
 		http.Error(w, "invalid module candidate response", 502)
+		return
+	}
+	if err := applyModulePriorContract(&response, opts, genes); err != nil {
+		if errors.Is(err, errLegacyPriorUnsupported) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		} else {
+			http.Error(w, "invalid module prior layer: "+err.Error(), http.StatusBadGateway)
+		}
 		return
 	}
 	s.mu.Lock()
@@ -162,5 +189,33 @@ func (h *ProjectHandler) modulePriorAnalysis(w http.ResponseWriter, r *http.Requ
 	response.Provenance["prior_sha256"] = before.Inputs["tf_target"].SHA256
 	response.Provenance["network_execution_id"] = before.Steps["network"].ExecutionID
 	response.Provenance["module"] = module
+	response.Provenance["prior_layer"] = response.PriorLayer
+	response.Provenance["include_extended"] = strconv.FormatBool(response.IncludeExtended)
+	if response.Layer != nil {
+		if response.Layer.PromoterUpstream != nil || response.Layer.PromoterDownstream != nil {
+			upstream, downstream := 0, 0
+			if response.Layer.PromoterUpstream != nil {
+				upstream = *response.Layer.PromoterUpstream
+			}
+			if response.Layer.PromoterDownstream != nil {
+				downstream = *response.Layer.PromoterDownstream
+			}
+			response.Provenance["promoter_window"] = fmt.Sprintf("TSS -%d/+%d", upstream, downstream)
+			response.Provenance["promoter_upstream"] = strconv.Itoa(upstream)
+			response.Provenance["promoter_downstream"] = strconv.Itoa(downstream)
+		}
+		if response.Layer.Alpha != nil {
+			response.Provenance["threshold_alpha"] = strconv.FormatFloat(*response.Layer.Alpha, 'g', -1, 64)
+		}
+		if response.Layer.MaxTargetFraction != nil {
+			response.Provenance["max_target_fraction"] = strconv.FormatFloat(*response.Layer.MaxTargetFraction, 'g', -1, 64)
+		}
+		if response.Layer.TargetCap != nil {
+			response.Provenance["target_cap"] = strconv.Itoa(*response.Layer.TargetCap)
+		}
+		if response.Layer.RulesVersion != "" {
+			response.Provenance["rules_version"] = response.Layer.RulesVersion
+		}
+	}
 	writeJSON(w, 200, response)
 }

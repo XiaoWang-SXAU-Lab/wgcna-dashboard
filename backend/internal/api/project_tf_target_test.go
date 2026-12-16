@@ -130,6 +130,10 @@ func TestModulePriorServerUniverseAndExpressionEvidence(t *testing.T) {
 	}
 	t.Setenv("WGCNA_REGUTRACE", bin)
 	t.Setenv("PROJECT_MODULE_PRIOR_FIXTURE", "1")
+	// This test's fixture worker always serves the fixed TF1/G1/G2/G3 network.
+	// Ignore a real-DB acceptance gene list if it leaked into the environment.
+	t.Setenv("PROJECT_MODULE_PRIOR_GENES_FILE", "")
+	t.Setenv("PROJECT_MODULE_PRIOR_BLUE", "")
 	worker, _ := os.Executable()
 	h, mux := projectHarness(t, worker, t.TempDir())
 	created := projectJSON(t, mux, "POST", "/api/projects", map[string]string{"parent": t.TempDir(), "name": "module candidate integration"}, 201)
@@ -150,8 +154,22 @@ func TestModulePriorServerUniverseAndExpressionEvidence(t *testing.T) {
 			t.Fatalf("%s: %v", step, err)
 		}
 	}
+	// The TSV above was converted to a legacy raw `pairs` prior. The default
+	// path must refuse it and say which DB to import instead.
+	raw, _ := json.Marshal(map[string]any{"module": "blue", "genes": []string{"ALIEN"}})
+	req := httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("legacy raw prior on default path: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "tf_target_relations.db") {
+		t.Fatalf("legacy rejection lacks import guidance: %s", w.Body.String())
+	}
+	// Explicit audit/test opt-in keeps the legacy raw-pairs fixture usable.
 	query := func(module string) *httptest.ResponseRecorder {
-		b, _ := json.Marshal(map[string]any{"module": module, "genes": []string{"ALIEN"}})
+		b, _ := json.Marshal(map[string]any{"module": module, "genes": []string{"ALIEN"}, "allow_legacy_prior": true})
 		req := httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

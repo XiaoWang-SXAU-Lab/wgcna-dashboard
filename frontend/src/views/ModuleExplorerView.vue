@@ -6,9 +6,11 @@ import type { AnnotationRow, DetailResult, EnrichResult, ExpressionResult, HubPr
 import { getTfTargetUpstream } from '../api/client'
 import { getAnnotation, getEnrich, getExpression, getSampleInfo, projectOutputUrl } from '../api/projects'
 import { locale } from '../utils/i18n'
+import { moduleColor } from '../utils/colors'
 import GsMmScatter from '../components/GsMmScatter.vue'
 import ModuleGeneHeatmap from '../components/ModuleGeneHeatmap.vue'
 import NetworkGraph from '../components/NetworkGraph.vue'
+import RegulatoryGraph from '../components/RegulatoryGraph.vue'
 import SimpleTable from '../components/SimpleTable.vue'
 import HubPriorityPlainSummary from '../components/HubPriorityPlainSummary.vue'
 import SidebarDrawer from '../components/SidebarDrawer.vue'
@@ -281,6 +283,11 @@ const priorSignificantOnly = ref(true)
 const priorRetainedOnly = ref(false)
 const priorMappingFilter = ref('')
 const priorGroupFilter = ref('')
+// Default prior = final `tf_target_relations` table. Extended (≤10%) is only
+// requested when the user explicitly turns it on; it is never merged into the
+// default layer and is always shown with a warning.
+const priorIncludeExtended = ref(false)
+const priorFocusTf = ref('')
 const priorRows = ref<TfTargetUpstreamRow[]>([])
 const priorGroupOptions = computed(() => [...new Set(priorRows.value.filter(r => (r.shared_group_tfs ?? 1) > 1).map(r => r.motif_group).filter((v): v is string => !!v))])
 const priorGeneCount = ref(0)
@@ -296,24 +303,134 @@ const priorModuleGenes = computed(() => {
 })
 const priorChecksum = computed(() => store.current?.state.inputs?.tf_target?.sha256 ?? '')
 let priorRequest = 0
-const priorDisplayRows = computed(() => priorRows.value.filter(r =>
-  (!priorSignificantOnly.value || !priorAnalysis.value?.enrichment_available || ((r.fdr ?? 1) <= 0.05 && (r.fold_enrichment ?? 0) > 1)) &&
-  (!priorRetainedOnly.value || r.tf_in_network) &&
-  (!priorMappingFilter.value || r.mapping_statuses?.includes(priorMappingFilter.value)) &&
-  (!priorGroupFilter.value || r.motif_group === priorGroupFilter.value)
-).map(r => ({
-  ...r,
-  best_p: r.best_p == null ? '—' : r.best_p.toExponential(2),
-  fdr: r.fdr == null ? '—' : r.fdr.toExponential(2),
-  enrichment_p: r.enrichment_p == null ? '—' : r.enrichment_p.toExponential(2),
-  fold_enrichment: r.fold_enrichment == null ? '—' : Number(r.fold_enrichment.toFixed(2)),
-  expected_targets: r.expected_targets == null ? '—' : Number(r.expected_targets.toFixed(2)),
-  mapping: r.mapping_statuses?.map(status => ({ strict_rbh: 'Strict RBH', dbd_calibrated: 'Calibrated DBD', dbd_exploratory: 'Exploratory DBD', dbd_ambiguous: 'Ambiguous DBD' }[status] || status)).join(' / ') || text('未知（旧库）', 'Unknown (legacy)'),
-  tf_retained: r.tf_in_network ? text('建网保留', 'Retained in network') : text('未在建网基因中', 'Outside network genes'),
-  module_correlation: r.module_correlation == null ? '—' : Number(r.module_correlation.toFixed(3)),
-  shared_group_tfs: r.shared_group_tfs ?? '—',
-  evidence_levels: r.evidence_levels || '—',
-})))
+
+function priorMappingLabel(status: string): string {
+  return ({
+    strict_rbh: 'Strict RBH',
+    strict: 'Strict RBH',
+    dbd_calibrated: 'Calibrated DBD',
+    dbd_exploratory: 'Exploratory DBD',
+    dbd_ambiguous: 'Ambiguous DBD',
+  } as Record<string, string>)[status] || status
+}
+
+function priorExcludedLabel(key: string): { zh: string; en: string } {
+  const labels: Record<string, { zh: string; en: string }> = {
+    overbroad: { zh: 'overbroad（>10% 或 >10,000 target）', en: 'overbroad (>10% or >10,000 targets)' },
+    broad: { zh: 'broad（2%–10%，进 extended）', en: 'broad (2%–10%, in extended)' },
+    cluster_nonrepresentative: { zh: 'cluster 非代表', en: 'cluster non-representative' },
+    no_target: { zh: 'selected 但无 target', en: 'selected, no target' },
+    no_motif: { zh: '无 motif', en: 'no motif' },
+    ambiguous: { zh: 'identification ambiguous', en: 'identification ambiguous' },
+    tied: { zh: 'tied 候选（未选中）', en: 'tied candidate (not selected)' },
+    in_default: { zh: '进入 default', en: 'in default' },
+    in_extended: { zh: '进入 extended', en: 'in extended' },
+    exploratory: { zh: 'exploratory', en: 'exploratory' },
+  }
+  return labels[key] ?? { zh: key, en: key }
+}
+
+function priorPercent(value: number | null | undefined, fallback: string): string {
+  if (value == null || !Number.isFinite(Number(value))) return fallback
+  const pct = Number(value) * 100
+  return `${Number.isInteger(pct) ? pct : Number(pct.toFixed(1))}%`
+}
+
+const priorActiveLayer = computed(() => priorAnalysis.value?.prior_layer ?? '')
+const priorActiveLayerIsDefault = computed(() => priorActiveLayer.value === 'default')
+const priorActiveLayerIsExtended = computed(() => priorActiveLayer.value === 'extended')
+const priorLayer = computed(() => priorAnalysis.value?.layer ?? null)
+const priorDefaultCounts = computed(() => priorAnalysis.value?.layer_counts?.default ?? null)
+const priorExtendedCounts = computed(() => priorAnalysis.value?.layer_counts?.extended ?? null)
+const priorShowExtendedWarning = computed(() => priorIncludeExtended.value || priorActiveLayerIsExtended.value)
+const priorWindowText = computed(() => {
+  const layer = priorLayer.value
+  if (!layer || layer.promoter_upstream == null || layer.promoter_downstream == null) return ''
+  return `TSS -${layer.promoter_upstream}/+${layer.promoter_downstream}`
+})
+const priorRulesText = computed(() => {
+  const layer = priorLayer.value
+  if (!layer) return ''
+  const parts: string[] = []
+  if (layer.promoter_upstream != null || layer.promoter_downstream != null) parts.push(`TSS -${layer.promoter_upstream ?? 0}/+${layer.promoter_downstream ?? 0}`)
+  if (layer.mapping_policy) parts.push(layer.mapping_policy)
+  if (layer.alpha != null) parts.push(`α=${layer.alpha}`)
+  if (layer.min_sites != null) parts.push(`≥${layer.min_sites} sites`)
+  parts.push(`target_fraction ≤${priorPercent(layer.max_target_fraction, priorActiveLayerIsExtended.value ? '10%' : '2%')}`)
+  parts.push(`cap ${(layer.target_cap ?? 2000).toLocaleString()}`)
+  if (layer.rules_version) parts.push(layer.rules_version)
+  return parts.join(' · ')
+})
+const priorExcludedEntries = computed(() => {
+  const excluded = priorAnalysis.value?.excluded
+  if (!excluded) return []
+  const order = ['overbroad', 'broad', 'cluster_nonrepresentative', 'no_target', 'no_motif', 'ambiguous', 'tied', 'in_default', 'in_extended']
+  const keys = [...order.filter(key => key in excluded), ...Object.keys(excluded).filter(key => !order.includes(key)).sort()]
+  return keys.map(key => {
+    const label = priorExcludedLabel(key)
+    return { key, count: Number(excluded[key]) || 0, label: locale.value === 'zh' ? label.zh : label.en, title: label.en }
+  })
+})
+const priorEdgesAvailable = computed(() => !!priorAnalysis.value && Array.isArray(priorAnalysis.value.edges))
+const priorVisibleTfIds = computed(() => [...new Set(priorDisplayRows.value.map(r => r.tf_id))])
+const priorTfTargetCounts = computed<Record<string, number>>(() => {
+  const counts: Record<string, number> = {}
+  for (const row of priorDisplayRows.value) counts[row.tf_id] = Number(row.module_targets) || 0
+  return counts
+})
+const priorGraphModuleColor = computed(() => moduleColor(selectedModuleId.value || 'grey'))
+
+function onPriorRowClick(row: Record<string, any>) {
+  const tf = String(row.tf_id ?? '')
+  if (tf) priorFocusTf.value = tf
+}
+
+function priorRowPassesFilter(r: TfTargetUpstreamRow): boolean {
+  const statuses = r.mapping_statuses?.length ? r.mapping_statuses : (r.mapping_status ? [r.mapping_status] : [])
+  return (!priorSignificantOnly.value || !priorAnalysis.value?.enrichment_available || ((r.fdr ?? 1) <= 0.05 && (r.fold_enrichment ?? 0) > 1)) &&
+    (!priorRetainedOnly.value || !!r.tf_in_network) &&
+    (!priorMappingFilter.value || statuses.includes(priorMappingFilter.value)) &&
+    (!priorGroupFilter.value || r.motif_group === priorGroupFilter.value)
+}
+const priorDisplayRows = computed(() => priorRows.value.filter(priorRowPassesFilter).map(r => {
+  const statuses = r.mapping_statuses?.length ? r.mapping_statuses : (r.mapping_status ? [r.mapping_status] : [])
+  const cap = priorAnalysis.value?.layer?.target_cap ?? 2000
+  const truncatedLabel = r.truncated == null ? '—'
+    : r.truncated ? `top ${cap.toLocaleString()} of ${(r.n_targets_before_cap ?? 0).toLocaleString()}` : 'no'
+  return {
+    ...r,
+    best_p: r.best_p == null ? '—' : r.best_p.toExponential(2),
+    fdr: r.fdr == null ? '—' : r.fdr.toExponential(2),
+    enrichment_p: r.enrichment_p == null ? '—' : r.enrichment_p.toExponential(2),
+    fold_enrichment: r.fold_enrichment == null ? '—' : Number(r.fold_enrichment.toFixed(2)),
+    expected_targets: r.expected_targets == null ? '—' : Number(r.expected_targets.toFixed(2)),
+    mapping: statuses.map(priorMappingLabel).join(' / ') || text('未知（旧库）', 'Unknown (legacy)'),
+    tf_retained: r.tf_in_network ? text('建网保留', 'Retained in network') : text('未在建网基因中', 'Outside network genes'),
+    module_correlation: r.module_correlation == null ? '—' : Number(r.module_correlation.toFixed(3)),
+    shared_group_tfs: r.shared_group_tfs ?? '—',
+    evidence_levels: r.evidence_levels || r.evidence_level || '—',
+    family: r.family || '—',
+    motif: r.motif_id ? `${r.motif_id}${r.motif_name ? ' · ' + r.motif_name : ''}` : '—',
+    motif_id: r.motif_id || '—',
+    motif_name: r.motif_name || '—',
+    confidence_label: r.confidence_label || '—',
+    confidence_display: r.confidence_label || '—',
+    stat_weight: r.stat_weight == null ? null : Number(r.stat_weight.toFixed(2)),
+    n_supporting_motifs: r.n_supporting_motifs ?? '—',
+    best_score: r.best_score == null ? '—' : Number(r.best_score.toFixed(2)),
+    motif_threshold_t: r.motif_threshold_t == null ? '—' : r.motif_threshold_t.toExponential(2),
+    mapping_tier: r.mapping_tier || '—',
+    site_tier: r.site_tier || '—',
+    target_fraction_value: r.target_fraction,
+    target_fraction_pct: r.target_fraction == null ? '—' : `${(r.target_fraction * 100).toFixed(2)}%`,
+    truncated_label: truncatedLabel,
+    n_targets_before_cap: r.n_targets_before_cap ?? '—',
+    broad_label: r.broad == null ? '—' : r.broad ? 'yes' : 'no',
+    cluster_id: r.cluster_id ?? '—',
+    is_representative_label: r.is_representative == null ? '—' : r.is_representative ? 'yes' : 'no',
+    excluded_reason: r.excluded_reason ?? '—',
+  }
+}))
 
 async function loadPriorData() {
   const request = ++priorRequest
@@ -322,6 +439,7 @@ async function loadPriorData() {
   priorAnalysis.value = null
   priorGeneCount.value = 0
   priorGroupFilter.value = ''
+  priorFocusTf.value = ''
   if (!store.id || !selectedModuleId.value) {
     priorLoading.value = false
     return
@@ -340,7 +458,7 @@ async function loadPriorData() {
   const genes = [...priorModuleGenes.value]
   priorLoading.value = true
   try {
-    const result = await getTfTargetUpstream(projectId, genes, selectedModuleId.value)
+    const result = await getTfTargetUpstream(projectId, genes, selectedModuleId.value, { includeExtended: priorIncludeExtended.value })
     if (request !== priorRequest) return
     if (!store.currentResult('module_trait')) {
       result.correlation_available = false
@@ -361,6 +479,9 @@ watch([tab, priorModuleGenes, () => store.id, priorChecksum, () => store.current
     priorRequest++
     priorLoading.value = false
   }
+})
+watch(priorIncludeExtended, () => {
+  if (tab.value === 'prior') void loadPriorData()
 })
 
 // User-editable per-node labels (overrides the auto symbol/gene_name/id).
@@ -1014,13 +1135,82 @@ const termHeatOption = computed<EChartsOption>(() => {
         </div>
         <span v-if="priorLoading" class="spinner-border spinner-border-sm ms-auto"></span>
       </div>
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <label class="small mb-0 d-flex align-items-center gap-1" for="prior-include-extended">
+          <input id="prior-include-extended" v-model="priorIncludeExtended" type="checkbox" class="form-check-input mt-0" :disabled="priorLoading" />
+          <span>{{ text('Include broad/extended（显式放宽，≤10%）', 'Include broad/extended (explicit, ≤10%)') }}</span>
+        </label>
+        <span class="small text-muted">
+          {{ text('默认关闭：只读 final default 表（tf_target_relations；≤2%，260 TF / 237,311 pairs）。打开后读取 extended 表（tf_target_relations_extended；≤10%，365 TF / 447,311 pairs）并显示警告；extended 绝不混入默认层。', 'Off by default: reads only the final default table (tf_target_relations; ≤2%, 260 TFs / 237,311 pairs). Turning it on reads the extended table (tf_target_relations_extended; ≤10%, 365 TFs / 447,311 pairs) with a warning; extended is never merged into the default layer.') }}
+        </span>
+      </div>
+      <div v-if="priorShowExtendedWarning" class="alert alert-warning small py-2 mb-2" role="alert">
+        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+        {{ text('已启用 extended 视图：将显示 target_fraction ≤10% 的 broad TF。这是显式放宽层，不是默认 prior，不得与默认结果混用；下方表/图/富集均切换到 extended 表，警告随数据返回。', 'Extended view enabled: shows broad TFs with target_fraction ≤10%. This is an explicit relaxed layer, not the default prior, and must not be mixed into default results; table/graph/enrichment below all switch to the extended table and the warning accompanies the data.') }}
+      </div>
       <div v-if="priorAnalysis" class="small text-muted mb-2">
+        <div v-if="priorActiveLayerIsDefault" class="alert alert-success py-2 small mb-2 text-body" role="status">
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <span class="badge text-bg-success">DEFAULT prior</span>
+            <span><b>{{ text('默认 prior（final default 表）', 'Default prior (final default table)') }}</b><template v-if="priorRulesText"> · {{ priorRulesText }}</template></span>
+            <span v-if="priorLayer" class="ms-auto fw-semibold">{{ (priorLayer.tf_count ?? 0).toLocaleString() }} TF / {{ (priorLayer.pair_count ?? 0).toLocaleString() }} pairs</span>
+          </div>
+          <div class="mt-1">
+            {{ text('默认只读 tf_target_relations：strict RBH、α=0.05、≥2 sites、target_fraction ≤2%、cluster 代表、每 TF cap 2,000。不包含 broad/overbroad/cluster 非代表/exploratory。2% / 10% / 2,000 是产品阈值，不是 FDR 或生物学真值；默认排除不等于这些 TF 没有结合（overbroad/broad 可见于 extended）。', 'Default reads tf_target_relations only: strict RBH, α=0.05, ≥2 sites, target_fraction ≤2%, cluster representatives, per-TF cap 2,000. It excludes broad/overbroad/cluster non-representatives/exploratory relations. 2% / 10% / 2,000 are product thresholds, not FDR or biological truth; exclusion does not mean those TFs do not bind (overbroad/broad are visible in extended).') }}
+          </div>
+        </div>
+        <div v-else-if="priorActiveLayerIsExtended" class="alert alert-warning py-2 small mb-2 text-body" role="alert">
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <span class="badge text-bg-warning">EXTENDED</span>
+            <span><b>{{ text('显式 extended 层（tf_target_relations_extended）', 'Explicit extended layer (tf_target_relations_extended)') }}</b><template v-if="priorRulesText"> · {{ priorRulesText }}</template></span>
+            <span v-if="priorLayer" class="ms-auto fw-semibold">{{ (priorLayer.tf_count ?? 0).toLocaleString() }} TF / {{ (priorLayer.pair_count ?? 0).toLocaleString() }} pairs</span>
+          </div>
+          <div class="mt-1">
+            {{ text('警告：extended 放宽到 target_fraction ≤10%、包含 broad TF（2%–10%）；不是默认 prior，不得与默认结果混合。当前表、富集与 RegulatoryGraph 全部基于 extended 层。', 'Warning: extended relaxes to target_fraction ≤10% and includes broad TFs (2%–10%); it is not the default prior and must not be mixed into default results. The table, enrichment and RegulatoryGraph below all use the extended layer.') }}
+          </div>
+        </div>
+        <div v-else class="alert alert-secondary py-2 small mb-2 text-body">
+          <span class="badge text-bg-secondary me-1">LEGACY prior</span>
+          {{ text('该 prior 不是 final relations 层（仅显式审计/测试的旧 raw pairs）：无 confidence_label/stat_weight/target_fraction，也不提供 260 TF / 237,311 pairs 的默认表口径或 excluded 统计。请导入 final tf_target_relations.db。', 'This prior is not a final relations layer (legacy raw pairs, explicit audit/test only): no confidence_label/stat_weight/target_fraction, no 260 TF / 237,311 pairs default-layer semantics and no excluded counts. Import the final tf_target_relations.db.') }}
+        </div>
         {{ text('有效模块基因 / 模块全部基因', 'Covered / requested module genes') }}: {{ priorAnalysis.gene_count }} / {{ priorAnalysis.requested_gene_count }} ·
         {{ text('已扫描启动子 / 建网基因', 'Scanned promoters / network genes') }}: {{ priorAnalysis.universe_size }} / {{ priorAnalysis.requested_universe_size }} ·
         {{ priorAnalysis.enrichment_available ? text('BH 检验 TF 数（含模块零命中）', 'TF tests for BH (including zero overlaps)') : text('具有背景命中的 TF 数', 'TFs with background targets') }}: {{ priorAnalysis.tested_tfs }}
+        <div v-if="priorDefaultCounts || priorExtendedCounts || priorLayer" class="mt-1">
+          <b>{{ text('层计数（final relations）', 'Layer counts (final relations)') }}</b>:
+          <span v-if="priorDefaultCounts">default {{ priorDefaultCounts.tf_count.toLocaleString() }} TF / {{ priorDefaultCounts.pair_count.toLocaleString() }} pairs</span>
+          <template v-if="priorExtendedCounts"> · extended {{ priorExtendedCounts.tf_count.toLocaleString() }} TF / {{ priorExtendedCounts.pair_count.toLocaleString() }} pairs</template>
+          <template v-if="priorLayer"> · {{ text('当前层', 'current') }}: {{ priorAnalysis.prior_layer }} ({{ (priorLayer.tf_count ?? 0).toLocaleString() }} TF / {{ (priorLayer.pair_count ?? 0).toLocaleString() }} pairs)</template>
+        </div>
+        <div v-if="priorAnalysis.module_coverage" class="mt-1">
+          <b>{{ text('当前模块 coverage（本层）', 'Module coverage (this layer)') }}</b>:
+          {{ priorAnalysis.module_coverage.covered_genes.toLocaleString() }} / {{ priorAnalysis.module_coverage.module_genes.toLocaleString() }}
+          ({{ (priorAnalysis.module_coverage.fraction * 100).toFixed(1) }}%)
+          {{ text('个模块基因至少有一条本层 prior 边', 'module genes have at least one edge in this layer') }}
+          <span v-if="priorAnalysis.module_coverage.scanned_module_genes != null"> · {{ text('已扫描启动子', 'scanned promoters') }}: {{ priorAnalysis.module_coverage.scanned_module_genes.toLocaleString() }}</span>
+        </div>
+        <div v-if="priorWindowText" class="mt-1"><b>{{ text('Promoter window', 'Promoter window') }}</b>: {{ priorWindowText }} ({{ text('TSS 上游/下游', 'upstream/downstream of TSS') }}) · {{ text('denominator = 101,040 scanned promoters（target_fraction 的分母）', 'denominator = 101,040 scanned promoters (target_fraction denominator)') }}</div>
+        <div v-if="priorAnalysis.edges_truncated" class="mt-1 text-warning-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>{{ text('后端返回的关系边已截断（edges_truncated=true，上限 50,000 条）；请聚焦单个 TF 查看完整边或使用层导出。', 'The returned relation edges were truncated (edges_truncated=true, 50,000 cap); focus a TF to inspect its edges or use the layer export.') }}</div>
         <div>{{ text('Fisher 单侧富集，背景为建网基因与已扫描启动子的交集；不是因果调控检验。相同 PWM 组不是独立证据。kME 是 TF 表达与当前模块 eigengene 的相关性，不表示激活或抑制。', 'One-sided Fisher enrichment against network genes intersected with scanned promoters; not causal regulation. Shared PWM groups are not independent evidence. kME is TF expression correlation with this module eigengene, not activation or repression.') }}</div>
         <div v-if="!priorAnalysis.enrichment_available">{{ text('旧库缺少已扫描启动子背景：仅展示候选计数，不计算富集和 FDR。请重新导出调控背景 DB。', 'This legacy prior lacks a scanned-promoter universe: counts only, no enrichment or FDR. Re-export a regulatory background DB.') }}</div>
         <div v-if="!priorAnalysis.correlation_available">{{ text('模块性状结果未计算或已过期：kME 不可用。未保留在建网基因中不等于没有表达。', 'Current module-trait results unavailable: kME not computed. Outside the network does not mean unexpressed.') }}</div>
+        <div class="mt-1">
+          <template v-if="priorAnalysis.catalogue_available && priorAnalysis.excluded && priorExcludedEntries.length">
+            <div class="d-flex flex-wrap align-items-center gap-1">
+              <span class="small fw-semibold me-1">{{ text('Catalogue excluded 统计', 'Catalogue exclusion counts') }}<template v-if="priorAnalysis.catalogue_tf_count">（catalogue {{ priorAnalysis.catalogue_tf_count.toLocaleString() }} TF）</template>:</span>
+              <span v-for="item in priorExcludedEntries" :key="item.key" class="badge text-bg-light border" :class="{ 'text-muted': item.count === 0 }" :title="item.title">
+                {{ item.label }} <b>{{ item.count.toLocaleString() }}</b>
+              </span>
+            </div>
+            <div class="small text-muted mt-1">
+              {{ text('按 tf_catalogue.excluded_reason 聚合（每个 TF 一个主因；in_default/in_extended 为进入层计数，不是排除原因）。excluded 不等于没有调控；overbroad/broad 可能是真实广谱结合，只是不适合作具体调控先验；unmapped = 无 motif（no_motif）+ identification ambiguous。', 'Aggregated from tf_catalogue.excluded_reason (one primary reason per TF; in_default/in_extended are layer membership counts, not exclusion reasons). Excluded does not mean no regulation; overbroad/broad TFs may be real broad binders but are unsuitable as specific regulatory priors; unmapped = no motif (no_motif) + identification ambiguous.') }}
+            </div>
+          </template>
+          <div v-else-if="priorAnalysis.catalogue_available === false || !priorAnalysis.excluded" class="small text-muted">
+            <i class="bi bi-question-circle me-1"></i>{{ text('该 prior 无 tf_catalogue 聚合：excluded 统计不可用（null）；已在 warnings 中标注。', 'This prior has no tf_catalogue aggregation: excluded counts are unavailable (null); noted in warnings.') }}
+          </div>
+          <div v-else class="small text-muted">{{ text('tf_catalogue 未报告 excluded 记录。', 'tf_catalogue reported no exclusion records.') }}</div>
+        </div>
         <details class="mt-1"><summary>{{ text('背景库与分析口径', 'Background provenance and limitations') }}</summary>
           <div v-for="(value,key) in priorAnalysis.provenance" :key="key">{{ key }}: {{ value }}</div>
           <div v-for="warning in priorAnalysis.warnings" :key="warning">{{ warning }}</div>
@@ -1035,39 +1225,75 @@ const termHeatOption = computed<EChartsOption>(() => {
         <select v-model="priorGroupFilter" class="form-select form-select-sm" style="width: auto" :aria-label="text('共享 PWM 组', 'Shared PWM group')"><option value="">{{ text('全部 PWM 组', 'All PWM groups') }}</option><option v-for="group in priorGroupOptions" :key="group" :value="group">{{ group }}</option></select>
       </div>
       <div v-if="priorError" class="alert alert-warning small">{{ priorError }}</div>
-      <template v-else-if="priorDisplayRows.length">
+      <template v-if="priorAnalysis">
+        <RegulatoryGraph
+          v-if="priorEdgesAvailable"
+          :edges="priorAnalysis.edges"
+          :visible-tf-ids="priorVisibleTfIds"
+          v-model:focus-tf="priorFocusTf"
+          :module-color="priorGraphModuleColor"
+          :module-name="selectedModuleId"
+          :tf-target-counts="priorTfTargetCounts"
+          :target-cap="priorAnalysis.layer?.target_cap ?? 2000"
+        />
+        <div v-else class="alert alert-light border small mt-2 mb-2">
+          <i class="bi bi-diagram-2 me-1"></i>{{ text('旧 prior 不含 TF–target 关系边（无 final relations 层），无法绘制调控子图；请导入 final tf_target_relations.db。', 'This prior has no TF–target relation edges (no final relations layer), so the regulatory subgraph cannot be drawn; import the final tf_target_relations.db.') }}
+        </div>
+      </template>
+      <template v-if="!priorError && priorDisplayRows.length">
+        <p class="small text-muted mb-1">{{ text('点击任意 TF 行可在上方子图中聚焦该 TF；子图只绘制当前表筛选后可见的 TF，与下表一致。', 'Click a TF row to focus that TF in the graph above; the graph draws only TFs visible after the current table filters, matching the table below.') }}</p>
         <SimpleTable :columns="[
           { key: 'tf_id', label: 'TF' },
           { key: 'module_targets', label: text('模块候选数', 'Module hits') },
           { key: 'fold_enrichment', label: text('富集倍数', 'Fold') },
           { key: 'fdr', label: 'FDR (BH)' },
+          { key: 'confidence_label', label: 'confidence_label' },
+          { key: 'stat_weight', label: 'stat_weight' },
+          { key: 'target_fraction_pct', label: 'target_fraction' },
+          { key: 'truncated_label', label: 'truncated' },
           { key: 'mapping', label: text('映射证据', 'Mapping') },
           { key: 'module_correlation', label: 'TF–module kME' },
           { key: 'tf_retained', label: text('建网状态', 'Network status') },
           { key: 'shared_group_tfs', label: text('同 PWM 组 TF 数', 'Shared TFs') },
-        ]" :rows="priorDisplayRows" scroll-height="560px" :filename="'module_tf_candidates_' + (selectedModuleId || 'module')" />
+        ]" :rows="priorDisplayRows" scroll-height="560px" :filename="'module_tf_candidates_' + (selectedModuleId || 'module')" @row-click="onPriorRowClick" />
         <details class="mt-2"><summary>{{ text('完整证据表与导出（背景数、期望数、位点和来源）', 'Full evidence and export (background, expectation, sites and provenance)') }}</summary>
       <SimpleTable  :columns="[
         { key: 'tf_id', label: 'TF ID' },
         { key: 'tf_symbol', label: 'TF symbol' },
+        { key: 'family', label: 'Family' },
         { key: 'module_targets', label: text('模块内 target 数', 'Module targets') },
         { key: 'background_targets', label: text('背景命中基因', 'Background targets') },
         { key: 'expected_targets', label: text('模块期望数', 'Expected targets') },
         { key: 'fold_enrichment', label: text('富集倍数', 'Fold enrichment') },
         { key: 'fdr', label: 'FDR (BH)' },
         { key: 'mapping', label: text('映射证据', 'Mapping evidence') },
+        { key: 'confidence_label', label: 'confidence_label' },
+        { key: 'stat_weight', label: 'stat_weight' },
+        { key: 'mapping_tier', label: 'mapping_tier' },
+        { key: 'site_tier', label: 'site_tier' },
+        { key: 'motif', label: text('motif（ID · 名称）', 'Motif (ID · name)') },
+        { key: 'best_p', label: 'best_p' },
+        { key: 'motif_threshold_t', label: 'motif_threshold_t' },
+        { key: 'best_score', label: 'best_score' },
+        { key: 'n_sites', label: text('n_sites（最强 motif 独立位点）', 'n_sites (strongest-motif independent sites)') },
+        { key: 'n_supporting_motifs', label: 'n_supporting_motifs' },
+        { key: 'target_fraction_pct', label: 'target_fraction' },
+        { key: 'truncated_label', label: 'truncated' },
+        { key: 'n_targets_before_cap', label: 'n_targets_before_cap' },
+        { key: 'broad_label', label: 'broad' },
+        { key: 'cluster_id', label: 'cluster_id' },
+        { key: 'is_representative_label', label: 'is_representative' },
+        { key: 'excluded_reason', label: 'excluded_reason' },
         { key: 'tf_retained', label: text('TF 表达可用性', 'TF availability') },
         { key: 'module_correlation', label: 'TF–module kME' },
         { key: 'motif_group', label: text('PWM 组', 'PWM group') },
         { key: 'shared_group_tfs', label: text('同 PWM 组 TF 数', 'TFs in PWM group') },
-        { key: 'n_sites', label: text('位点数（跨 motif 汇总）', 'Sites (summed across motifs)') },
-        { key: 'best_p', label: 'best p' },
         { key: 'evidence_levels', label: text('证据级别', 'Evidence levels') },
       ]" :rows="priorDisplayRows" scroll-height="560px" :filename="'tf_target_full_evidence_' + (selectedModuleId || 'module')" />
         </details>
       </template>
-      <p v-else-if="!priorLoading" class="text-muted small">
-        {{ text('当前条件下没有候选。可关闭富集/表达筛选查看全部；检查背景库覆盖和基因 ID。不显著不等于没有调控。', 'No candidates under these filters. Disable enrichment/availability filters to inspect all; check background coverage and gene IDs. Lack of significance does not prove absence of regulation.') }}
+      <p v-else-if="!priorError && !priorLoading && priorAnalysis" class="text-muted small">
+        {{ text('当前条件下没有候选。可关闭富集/建网筛选查看全部；检查 prior 层覆盖和基因 ID。不显著不等于没有调控，排除也不等于没有结合；如需放宽覆盖可显式打开 extended（有警告）。', 'No candidates under these filters. Disable enrichment/network filters to inspect all; check prior layer coverage and gene IDs. Lack of significance does not prove absence of regulation, and exclusion does not prove no binding; explicitly enable extended (with warning) if you need broader coverage.') }}
       </p>
     </template>
 

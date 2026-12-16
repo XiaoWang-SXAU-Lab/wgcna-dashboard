@@ -21,3 +21,254 @@ The main table defaults to FDR <= 0.05 and fold > 1. Users can inspect all candi
 ## Verification
 
 Rust CLI tests cover broad versus specific TFs with equal module counts, zero-overlap hypotheses in BH, partial scan coverage, shared PWM groups, legacy priors and mismatched identifiers; Fisher tests include dense/depleted cases to catch unsigned arithmetic and probability underflow. Go tests exercise real CLI import/query, server-derived universes, kME/missing TFs and stale network rejection. A separate synthetic project verifies the built HTTP app and UI; this is software acceptance, not a biological benchmark. Full HF1 and assay validation remain separate acceptance work.
+
+---
+
+# 2026-12-17 Phase 2: final default relations prior in Module Explorer
+
+ReguTrace Phase 1 (`relations` finalize, in the regutrace repo) writes the filtered
+TF–target relation layers. The dashboard Phase 2 reads them by default; it never
+re-filters or re-derives the default table in Go/Vue. Rules are in the sync-drive
+docs `REGUTRACE-DEFAULT-SCHEME-2026-12-17.md` and
+`REGUTRACE-IMPLEMENTATION-PLAN-2026-12-17.md`.
+
+## Layers and flags
+
+| Layer | DB table | Default? | TF / pairs (500+100, α=.05) |
+|---|---|---|---|
+| default | `tf_target_relations` | **yes** | 260 / 237,311 |
+| extended | `tf_target_relations_extended` | explicit `include_extended` only | 365 / 447,311 |
+| raw/full | `tf_target_relations.full.tsv` (audit only) | never in the UI | 411 / 1,030,168 |
+
+- The sidecar `module-prior` is invoked with `--require-relations` on every default
+  request. A legacy raw `pairs` DB is **rejected** (HTTP 400) with a message telling
+  the user to import the final `tf_target_relations.db`; there is no silent fallback
+  to raw pairs. `allow_legacy_prior` is an explicit request-only audit/test opt-in
+  (never exposed by the UI), and the Go contract additionally refuses any response
+  whose `prior_layer` is `legacy`/missing unless that flag is set.
+- `include_extended=true` sends `--include-extended`, which reads **only**
+  `tf_target_relations_extended`. The Go contract rejects an extended layer returned
+  without the flag and a default layer returned for the flag, so default and extended
+  can never be silently mixed. Extended responses carry an explicit warning from the
+  sidecar and a second warning is appended by the backend if missing.
+- No UI control requests raw/full. Full remains an audit export handled outside
+  Module Explorer.
+
+## Sidecar JSON consumed by the dashboard (`module-prior`)
+
+Top-level additions (existing enrichment fields unchanged):
+
+- `prior_layer` (`default` | `extended` | `legacy`), `include_extended`;
+- `layer`: `{key, tf_count, pair_count, promoter_upstream, promoter_downstream,
+  alpha, max_target_fraction, target_cap, min_sites, mapping_policy, rules_version,
+  method_version, target_fraction_denominator}`;
+- `layer_counts`: `{default:{tf_count,pair_count}, extended:{tf_count,pair_count}}`;
+- `excluded`: counts aggregated from `tf_catalogue.excluded_reason` — canonical keys
+  `overbroad` 21, `broad` 105, `cluster_nonrepresentative` 25, `no_target` 56,
+  `no_motif` 5,301, `ambiguous` 191, `tied` 69 (sum = catalogue 6,028), plus
+  `in_default` 260 / `in_extended` 365 membership counts. `catalogue_available=false`
+  (or a missing map) degrades to `excluded: null` + a warning; the UI never invents a
+  zero breakdown;
+- `catalogue_tf_count` 6,028; `edges_truncated` (backend edge cap 50,000);
+- `edges`: one row per relation in the selected layer whose `target_id` is in the
+  current module (network-derived, never a client gene list), sorted by
+  `stat_weight` desc; the fields RegulatoryGraph needs (`tf_id, tf_symbol, family,
+  target_id, target_symbol, motif_id, motif_name, evidence_level, mapping_status,
+  mapping_tier, site_tier, confidence_label, stat_weight, n_sites,
+  n_supporting_motifs, best_p, best_score, motif_threshold_t, target_fraction,
+  truncated, n_targets_before_cap, target_rank`);
+- rows additionally carry `confidence_label, stat_weight, n_sites` (strongest-motif
+  independent sites), `n_supporting_motifs, motif_id, motif_name, best_p, best_score,
+  motif_threshold_t, site_tier, mapping_tier, mapping_status, target_fraction,
+  truncated, n_targets_before_cap, broad, cluster_id, is_representative, family,
+  excluded_reason`.
+
+`target_fraction` / `max_target_fraction` are 0–1 fractions (0.02 = 2%).
+The final DB also keeps `promoter(gene_id)` (101,040 rows) so `enrichment_available`
+stays true and the existing Fisher/BH universe semantics (`U` = network ∩ scanned
+promoters, `M` = module ∩ `U`) are unchanged. The module prior's enrichment is the
+`default` layer; switching to extended explicitly switches enrichment/table/graph to
+the extended layer and shows the warning.
+
+## Backend validation (`module_prior_contract.go`)
+
+Before a response is sent, Go enforces the layer invariants from the scheme and
+rejects (HTTP 502 "invalid module prior layer") rather than displaying bad data:
+
+- default: every row/edge has `confidence_label` high or medium, `target_fraction`
+  ≤ 0.02, `is_representative` true, no `broad`, and `mapping_status` not
+  calibrated/exploratory; `stat_weight` within [0, 4]; target_fraction must be a 0–1
+  fraction;
+- extended: `target_fraction` ≤ 0.10, representative, `low` confidence allowed,
+  `broad` allowed; overbroad (>10%) rejected;
+- layer key/prior_layer mismatches, missing `confidence_label`/`target_fraction`, and
+  extended-without-flag / default-for-extended-flag are rejected;
+- module coverage is computed server-side from `edges` ∩ module genes
+  (`module_genes`, `covered_genes`, `fraction`, `scanned_module_genes`).
+
+Provenance gains `prior_layer`, `include_extended`, `promoter_window` (e.g.
+`TSS -500/+100`), `promoter_upstream`, `promoter_downstream`, `threshold_alpha`,
+`max_target_fraction`, `target_cap`, `rules_version` alongside the existing prior
+checksum / network execution ID / module.
+
+## Module Explorer UI
+
+- Prior tab shows a **DEFAULT prior** banner with the rules from `layer`
+  (`TSS -500/+100 · strict_rbh · α=0.05 · ≥2 sites · target_fraction ≤2% · cap 2,000`)
+  and the selected layer's `tf_count / pair_count` (260 / 237,311 for default);
+  `layer_counts` also shows both default and extended counts. A legacy prior gets a
+  distinct "LEGACY prior" notice and no default-layer claims.
+- "Include broad/extended (explicit, ≤10%)" checkbox is off by default. Turning it on
+  shows a warning immediately and re-queries; the extended banner states 365 TFs /
+  447,311 pairs and that it is not the default prior. `excluded` counts are rendered
+  as chips (overbroad / broad / cluster non-representative / no_target / no_motif /
+  ambiguous / tied / in_default / in_extended) with the caveat that exclusion is not
+  evidence of no regulation. Missing catalogue → explicit "excluded unavailable
+  (null)" text.
+- Coverage line: module genes covered by the current layer / module genes, plus the
+  existing covered/scanned-promoter counts; window/denominator line; warnings and
+  provenance remain in the collapsible details.
+- Main table adds `confidence_label`, `stat_weight`, `target_fraction` (percent
+  display), `truncated` (`top 2,000 of N`); the full-evidence table adds all new
+  fields (`family`, motif/threshold/best_score, n_sites, n_supporting_motifs,
+  mapping_tier, site_tier, target_fraction, n_targets_before_cap, broad, cluster_id,
+  is_representative, excluded_reason). Clicking a TF row focuses that TF in the graph.
+- `RegulatoryGraph.vue` (new, separate from `NetworkGraph.vue`) is a deterministic
+  bipartite SVG: **edge width = stat_weight** (0–4 → 1–5 px), **edge colour =
+  confidence_label** (Okabe–Ito high `#0072B2`, medium `#E69F00`, low `#CC79A7`;
+  low is also dashed; legend always visible), **node size = degree / TF target count**
+  (TF: module target count = table `module_targets`; target: degree in the drawn
+  subgraph), **node colour = family (TF) / current module (target)**, with a family
+  legend. Tooltip + keyboard-focus inspector + "rendered-edge data table" all use the
+  same edge record and formatters, showing motif (ID · name), best_p (p), motif
+  threshold t, n_sites, target_fraction, truncated (top 2,000 of N), evidence_level,
+  confidence_label, stat_weight, n_supporting_motifs and mapping tiers.
+- Consistency/perf: the graph only draws TFs visible in the current table
+  (`visible_tf_ids` from the filtered table), can focus one TF, and caps rendering
+  (`120` default, `60/120/200/300` selectable, hard max 300) sorted by stat_weight
+  desc; it reports rendered/candidate/hidden counts and explains hidden edges (cap,
+  focus, table filter). The backend already limits `edges` to module targets (cap
+  50,000), so 1M raw pairs are never sent or rendered. Empty states cover: no module
+  edges, no drawable edges under filters, legacy (no edges), missing catalogue.
+  Accessibility: SVG title/desc, per-edge/node `aria-label` + `<title>`,
+  keyboard-focusable edges/nodes (`tabindex`, Enter/Space to focus TF), visible
+  colour+text+dash/width legend, `aria-live` inspector, and the alternative edge
+  table. Pure logic lives in `frontend/src/utils/regulatoryGraph.ts`.
+
+## Promoter window 500+100
+
+- `backend/internal/regutrace/manager.go`: `DefaultPromoterUpstream=500`,
+  `DefaultPromoterDownstream=100`; `defaultParams()` and `normalizeParams()` use
+  them. `decodeParams` fills `downstream=100` only when the JSON field is omitted,
+  so an explicit `downstream: 0` override is preserved. The frontend defaults/presets
+  are 500/100. A pack only overrides the window when it declares **both**
+  `defaults.promoter_len` and `defaults.downstream`; the legacy pack manifest's
+  single `promoter_len: 1000` is ignored (matching Phase 1 pipeline precedence).
+- UI shows `Promoter window: TSS -500/+100` in the run header and overview; window is
+  in job params, scan manifest, and the background manifest
+  (`promoter_definition.window` plus upstream/downstream bp), and in the prior
+  provenance/UI line. Changing the window changes per-motif thresholds and broad
+  lists; do not mix windows.
+
+## Importing the default DB
+
+Data Import → TF–target prior accepts the final `tf_target_relations.db`. Do not
+import the raw `background_best08_alpha005.db` (or a TSV converted to raw pairs): it
+validates as a raw background but is rejected when the prior tab is queried, with a
+prompt to import the final DB. Existing projects with old raw priors keep working
+only through the explicit test/audit `allow_legacy_prior` flag, not through the UI.
+
+## Verification (2026-12-17)
+
+Commands (from the local dashboard repo):
+
+```powershell
+# backend
+go test ./internal/regutrace ./internal/api
+go vet ./internal/regutrace ./internal/api
+# frontend
+pnpm exec vue-tsc -b
+pnpm exec vite build
+node --test src/utils/regulatoryGraph.test.ts   # or: pnpm run test:regulatory
+```
+
+Go tests: `module_prior_contract_test.go` (default-layer invariants and leak
+rejection, explicit extended + warning, no default/extended mixing, legacy raw-pair
+rejection + explicit opt-in, catalogue-unavailable warning, JSON field mapping,
+CLI args `--require-relations`/`--include-extended`, failure messages);
+`module_prior_final_http_test.go` (synthetic final fixture through the real project
+HTTP handler: default 260 TFs / 237,311 pairs, 2 rows / 3 edges, excluded catalogue
+counts, module coverage 2/3, TF1 correlation, extended 365 / 447,311 with broad/low
+row+edge and warning, switching back leaves no extended rows; legacy DB is 400 by
+default and 200 only with `allow_legacy_prior`); `defaults_test.go`
+(500/100 defaults, explicit override preserved); existing module integration test
+now opts into legacy explicitly and asserts the default rejection.
+
+Frontend: Node `node:test` covers confidence colours/dashes, stat_weight→width,
+node radius, family/module node colours, table/tooltip field consistency, cap and
+hidden counts, determinism under input reorder, visible-TF/focus filtering, empty and
+malformed inputs (9 tests). `vue-tsc -b` and `vite build` pass. A real-browser check
+was performed for the graph component: a temporary Vite preview page rendered the real
+`RegulatoryGraph.vue` with the real `module-prior` default-layer JSON (module blue,
+120 real target genes, 223 TFs, 3,656 edges) in headless Chrome; screenshots
+(focused-TF tooltip/inspector view and all-TF cap view showing "3,656 candidate,
+120 rendered, 3,536 not drawn") plus MANIFEST are in the sync run dir
+`runs/windows-x64/regutrace-phase2-module-explorer-2026-12-17/`
+(`regulatory-graph-preview.png`, `regulatory-graph-all-cap-preview.png`). The full
+desktop app / Module Explorer page was not driven end-to-end in a GUI in this
+environment; that remains a manual desktop-build check.
+
+### Real final DB acceptance (2026-12-17, Phase 1 artifacts)
+
+DB: `D:\SynologyDrive\SynologyDrive\rsWGCNA\runs\windows-x64\regutrace-relations-best08-500-100-2026-12-17\tf_target_relations.db`
+(502,681,600 bytes; sha256 `e44a14d04558590d3a6f7a1cffc37ab7d2504724551637208168ee678c829b30`;
+phase 1's final `manifest.json` lists final output names and this matching bytes/sha256
+for all five outputs — an earlier manifest revision with tmp names was fixed by phase 1
+and the DB re-checkpointed; the acceptance below was rerun against this final hash).
+`regutrace validate-db --db <final DB>` → `valid TF-target relations database (default
+260 TFs / 237311 pairs; extended 365 TFs / 447311 pairs; catalogue 6028 TFs ...)`.
+
+Acceptance harness (opt-in; not part of the default `go test`):
+
+```powershell
+$env:WGCNA_REGUTRACE='C:\Users\siriu\Bio-info-PRJ\regutrace\target\release\regutrace.exe'  # Phase 1 rebuild with --require-relations
+$env:WGCNA_REGUTRACE_FINAL_DB='...\regutrace-relations-best08-500-100-2026-12-17\tf_target_relations.db'
+$env:WGCNA_REGUTRACE_RAW_DB='...\regutrace-plantregmap-500-100-2026-12-16\background_best08_alpha005.db'
+$env:PROJECT_MODULE_PRIOR_GENES_FILE='...\phase2-acceptance\genes.json'   # 1000 real prior target IDs; blue = first 120
+go test ./internal/api -run 'TestModulePriorReal|TestModulePriorServerUniverseAndExpressionEvidence|TestTFTargetPriorUploadAndModuleQuery|TestValidateSQLitePrior' -v
+```
+
+Result: **PASS**. The real DB was uploaded through the project HTTP import
+(`validate-db` via the real binary) and queried for a module of 120 real target genes
+(universe = 1,000 real target genes; the fixture worker only produces the network
+assignment — no real WGCNA claim):
+
+- default: `prior_layer=default`, `layer` = 260 TF / 237,311 pairs, window 500/100,
+  α=0.05, max_target_fraction=0.02, cap=2,000, `layer_counts.default` 260/237,311,
+  `layer_counts.extended` 365/447,311; `enrichment_available=true`, `tested_tfs=259`,
+  `gene_count=120`, `universe_size=1000`; **223 rows / 3,656 module edges**; module
+  coverage 120/120; `truncated` TFs = 2; labels only high/medium; max target_fraction
+  0.019962; zero broad / non-representative / exploratory / low rows or edges;
+  `edges_truncated=false`; `excluded` = overbroad 21, broad 105,
+  cluster_nonrepresentative 25, no_target 56, no_motif 5,301, ambiguous 191, tied 69,
+  in_default 260, in_extended 365; catalogue 6,028; provenance includes
+  `promoter_window=TSS -500/+100`, `prior_layer=default`, `include_extended=false`.
+- extended (explicit `include_extended=true`): `prior_layer=extended`, 365 TF /
+  447,311 pairs, max_target_fraction 0.10; **4,337 module edges**, 100 broad rows and
+  102 truncated rows among 364 tested TFs; max target_fraction 0.097199; warning
+  contains `EXTENDED prior layer (explicit include_extended)`; default layer counts
+  and excluded counts unchanged; extending back to default restores exactly 223 rows
+  / 3,656 edges with no broad rows.
+- raw DB default rejection: `module-prior --require-relations` on
+  `background_best08_alpha005.db` exits non-zero:
+  `database ... has no tf_target_relations table: raw pairs are not an accepted
+  default prior; import final tf_target_relations.db (default table
+  tf_target_relations) instead` and writes no output.
+- legacy integration (`TestModulePriorServerUniverseAndExpressionEvidence`): passes
+  only through the explicit `allow_legacy_prior` opt-in; its default query is
+  rejected with HTTP 400 and the guidance above.
+
+Manifest/UI window: DB meta `promoter_upstream_bp=500` / `promoter_downstream_bp=100`
+is what `module-prior` reports in `layer`, and the UI renders it in the default
+prior banner and provenance. The manifest also has `promoter_window {upstream:500,
+downstream:100}`.

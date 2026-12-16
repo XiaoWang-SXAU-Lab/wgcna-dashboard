@@ -212,11 +212,28 @@ func (h *RegutraceHandler) createJob(w http.ResponseWriter, r *http.Request) {
 func decodeParams(r *http.Request) (regutrace.Params, error) {
 	var p regutrace.Params
 	if r.Body == nil {
+		p.Downstream = regutrace.DefaultPromoterDownstream
 		return p, nil
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	if err := dec.Decode(&p); err != nil && !errors.Is(err, io.EOF) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
 		return p, err
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		p.Downstream = regutrace.DefaultPromoterDownstream
+		return p, nil
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(body, &keys); err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		return p, err
+	}
+	// Preserve an explicit downstream=0 override; only an omitted field takes
+	// the new -500/+100 default.
+	if _, ok := keys["downstream"]; !ok {
+		p.Downstream = regutrace.DefaultPromoterDownstream
 	}
 	return p, nil
 }

@@ -1,3 +1,13 @@
+## 2026-12-17 Phase 2 接续入口：Module Explorer 默认 final prior / extended / RegulatoryGraph
+
+先读 [HANDOFF.md](HANDOFF.md) 顶部 “2026-12-17 Phase 2” 与 [REGUTRACE-MODULE-PRIOR.md](REGUTRACE-MODULE-PRIOR.md) 的 “2026-12-17 Phase 2” 节；规则见同步盘 `docs/REGUTRACE-DEFAULT-SCHEME-2026-12-17.md`、`docs/REGUTRACE-IMPLEMENTATION-PLAN-2026-12-17.md`。
+
+dashboard 在 `explore/project-copilot`（基 `87ca15a`）有**本地提交、未 push**；未改 regutrace 仓库源码、未改 rs_WGCNA、未切分支，既有未跟踪 `frontend/_tmp_16_*` 保持原样未纳入。Phase 1 真实产物：`runs/windows-x64/regutrace-relations-best08-500-100-2026-12-17/tf_target_relations.db`（502,681,600 B；validate-db PASS；default 260 TF / 237,311 pairs、extended 365 / 447,311、catalogue 6,028、promoter 101,040、window 500/100、α=0.05、cap 2,000）。`module-prior` 由 phase1 更新：默认 `--require-relations` 只读 `tf_target_relations`；`--include-extended` 只读 `tf_target_relations_extended`；旧 raw `pairs` 默认被拒（提示导入 final DB），仅显式 `allow_legacy_prior` 测试/审计参数可读。
+
+已实现并验证：后端层校验/`prior_layer`/`layer`/`layer_counts`/`excluded`/`catalogue_available`/`module_coverage`/`edges`/行字段/provenance 窗口（`module_prior_contract.go` + `project_module_prior.go` + `project_tf_target.go`）；`manager.go` 默认 500/100、`decodeParams` 仅缺省 downstream 填 100、frontend presets 500/100、pack 仅同时声明两字段才覆盖、run header/overview/manifest 显示窗口；`ModuleExplorerView.vue` prior tab 默认层 banner/扩展开关+警告/excluded/coverage/新表列/行点击聚焦；`RegulatoryGraph.vue` + `utils/regulatoryGraph.ts`（边宽=stat_weight、边色=confidence_label、节点大小=degree/TF target 数、节点色=family/module、tooltip/inspector/边表一致、可访问、空数据、120 默认/300 硬上限、表筛选可见 TF 与聚焦）。真实 DB HTTP 验收 PASS（default 223 rows / 3,656 edges；extended 4,337 edges、100 broad rows；coverage 120/120；truncated TFs=2；无 broad/nonrep/low/exploratory；raw `--require-relations` 被拒）。命令见 HANDOFF。
+
+未验证/遗留：未做真实浏览器手工验收；未重建/发布安装包；Phase 1 `manifest.json` 的 outputs file 名/hash 仍为 tmp/落盘前旧值（已报 phase1，DB 本身 validate-db PASS）；真实验收的网络/模块是 fixture worker + 真实 prior target IDs（软件验收，非生物学结论）；未 push。完整后端/前端文件、合成/真实验收细节与测试结果见 HANDOFF。
+
 ## 2026-12-15 Windows 接续入口
 
 已拉取到 dashboard `815664b` / rs_WGCNA `3c83553` / regutrace `b67a87e`；本次提交恢复 Windows 侧功能（图片预览器、上传问题弹窗与预检、KEGG 通路 ID 富集、文件夹选择置顶、vite 代理 Host、`validate_input.go` + `ImportBundled`），合并了 12-11 安全修复与油菜 rlog demo。`go test ./internal/...`、`vue-tsc -b` + `vite build`、Rust `trait_alignment` 4/4 与 `rs-wgcna-worker` 16/16 通过。Windows 构建 `runs\20261215-204719-66819c\app\rsWGCNA.exe`（R + plant-jaspar pack + HMMER/BLAST）。细节见 [HANDOFF.md](HANDOFF.md) 顶部与同步盘 STATE。

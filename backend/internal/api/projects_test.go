@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +23,49 @@ func TestMain(m *testing.M) {
 			root, step := os.Args[2], os.Args[4]
 			names := map[string]string{"filter": "step1_filter.json", "soft_threshold": "step2_sft.json", "network": "step3_modules.json", "module_trait": "step4_mtrait.json"}
 			data := `{}`
+			// Optional real-DB acceptance mode: a JSON list of real prior target
+			// gene IDs becomes the network universe; the first n are "blue".
+			var fixtureGenes []string
+			if path := os.Getenv("PROJECT_MODULE_PRIOR_GENES_FILE"); path != "" {
+				if raw, err := os.ReadFile(path); err == nil {
+					_ = json.Unmarshal(raw, &fixtureGenes)
+				}
+			}
+			nBlue := len(fixtureGenes)
+			if v, err := strconv.Atoi(os.Getenv("PROJECT_MODULE_PRIOR_BLUE")); err == nil && v > 0 && v <= len(fixtureGenes) {
+				nBlue = v
+			}
 			if step == "network" {
 				data = `{"genes":["TF1","G1","G2","G3"],"colors":["blue","blue","blue","grey"]}`
+				if len(fixtureGenes) > 0 {
+					colors := make([]string, len(fixtureGenes))
+					for i := range colors {
+						if i < nBlue {
+							colors[i] = "blue"
+						} else {
+							colors[i] = "grey"
+						}
+					}
+					if encoded, err := json.Marshal(map[string]any{"genes": fixtureGenes, "colors": colors}); err == nil {
+						data = string(encoded)
+					}
+				}
 			}
 			if step == "module_trait" {
 				data = `{"genes":["TF1","G1","G2","G3"],"modules":["blue","grey"],"kme":[[0.8,0.1],[0.9,0.2],[0.7,0.3],[0.2,0.9]]}`
+				if len(fixtureGenes) > 0 {
+					kme := make([][]float64, len(fixtureGenes))
+					for i := range kme {
+						if i < nBlue {
+							kme[i] = []float64{0.8, 0.1}
+						} else {
+							kme[i] = []float64{0.2, 0.9}
+						}
+					}
+					if encoded, err := json.Marshal(map[string]any{"genes": fixtureGenes, "modules": []string{"blue", "grey"}, "kme": kme}); err == nil {
+						data = string(encoded)
+					}
+				}
 			}
 			_ = os.WriteFile(filepath.Join(root, names[step]), []byte(data), 0600)
 			if step == "filter" {

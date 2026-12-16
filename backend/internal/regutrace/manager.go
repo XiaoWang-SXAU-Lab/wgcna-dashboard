@@ -25,6 +25,14 @@ import (
 	"github.com/XiaoWang-SXAU-Lab/wgcna-dashboard/internal/subproc"
 )
 
+// The ReguTrace default promoter window is TSS -500/+100 (PlantRegMap style),
+// matching the CLI defaults and the final default relations table. Callers can
+// still override either side explicitly.
+const (
+	DefaultPromoterUpstream   = 500
+	DefaultPromoterDownstream = 100
+)
+
 // Params are the scanner parameters exposed by the toolkit sidebar.
 type Params struct {
 	PromoterLen                 int        `json:"promoter_len"`
@@ -43,8 +51,8 @@ type Params struct {
 
 func defaultParams() Params {
 	return Params{
-		PromoterLen: 1000,
-		Downstream:  0,
+		PromoterLen: DefaultPromoterUpstream,
+		Downstream:  DefaultPromoterDownstream,
 		PValue:      1e-4,
 		Background:  [4]float64{0.25, 0.25, 0.25, 0.25},
 		// The uniform i.i.d. null mis-calibrates every p-value on A/T-rich
@@ -57,7 +65,7 @@ func defaultParams() Params {
 
 func normalizeParams(p Params) (Params, error) {
 	if p.PromoterLen == 0 {
-		p.PromoterLen = 1000
+		p.PromoterLen = DefaultPromoterUpstream
 	}
 	if p.PValue == 0 {
 		p.PValue = 1e-4
