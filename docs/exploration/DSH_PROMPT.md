@@ -1,3 +1,11 @@
+## 2026-12-17 Phase 3/4 接续入口：license-clean pack 默认表 + Windows 便携构建
+
+先读同步盘 `docs/HANDOFF-2026-12-17-REGUTRACE-PHASE1-4.md`、`STATE.md` 与 `docs/REGUTRACE-CODE-REVIEW-2026-12-17.md`。本仓库 HEAD **`dbb2c23`**（`explore/project-copilot`，ahead 4，**未 push**）；regutrace `explore/pfam-pack` @ **`ecaece1`**，worker `3c83553` 未改。既有未跟踪 `frontend/_tmp_16_*` 未动。
+
+Clean pack：`reference/regutrace-pfam-pack-2026-12-17/pack/plant-pfam-jaspar-v1/`（manifest sha `566b6506…3a9bda`）。旧 `plant-jaspar-2024-rbh` tainted，bundlers 已 fail-closed，release workflow 只接受新 pack。Clean-pack 500+100 α=.05 默认表：`runs/windows-x64/regutrace-pfam-500-100-2026-12-17/` — default **266 TF / 242,509 pairs**、extended **369 / 448,509**、full **415 / 1,019,988**、catalogue **5,510**（旧 260/237,311 仅历史对照，不是发布 baseline）；validate-db 与独立 verifier PASS。
+
+Windows 构建：本地 `C:\Users\siriu\AppData\Local\rsWGCNA-build\windows\runs\20261217-013134-21510a\app`；同步 ZIP `releases/windows-x64/v0.6.0-explore-dbb2c23-3c83553-ecaece1-pfam-v1-2026-12-17/`（168,329,927 B，SHA-256 `2fbbcd14…5979da`）。已做 headless health/pack-tools info、内置 `regutrace validate-db`/`module-prior`；**尚未做原生 GUI 手工验收、安装器、签名、完整 pipeline E2E、rice/cotton**。下面 Phase 2 段落中的“未重建/未发布”“Phase 1 manifest outputs 旧值”等历史遗留已由本阶段解决（`ecaece1` 重生成并有 `policy_config`）。
+
 ## 2026-12-17 Phase 2 接续入口：Module Explorer 默认 final prior / extended / RegulatoryGraph
 
 先读 [HANDOFF.md](HANDOFF.md) 顶部 “2026-12-17 Phase 2” 与 [REGUTRACE-MODULE-PRIOR.md](REGUTRACE-MODULE-PRIOR.md) 的 “2026-12-17 Phase 2” 节；规则见同步盘 `docs/REGUTRACE-DEFAULT-SCHEME-2026-12-17.md`、`docs/REGUTRACE-IMPLEMENTATION-PLAN-2026-12-17.md`。
