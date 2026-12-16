@@ -1,6 +1,6 @@
 ## 2026-12-17 Phase 3/4 接续入口：license-clean pack 默认表 + Windows 便携构建
 
-先读同步盘 `docs/HANDOFF-2026-12-17-REGUTRACE-PHASE1-4.md`、`STATE.md` 与 `docs/REGUTRACE-CODE-REVIEW-2026-12-17.md`。本仓库 HEAD **`dbb2c23`**（`explore/project-copilot`，ahead 4，**未 push**）；regutrace `explore/pfam-pack` @ **`ecaece1`**，worker `3c83553` 未改。既有未跟踪 `frontend/_tmp_16_*` 未动。
+先读同步盘 `docs/HANDOFF-2026-12-17-REGUTRACE-PHASE1-4.md`、`STATE.md` 与 `docs/REGUTRACE-CODE-REVIEW-2026-12-17.md`。本仓库 Phase 3/4 代码基线 **`dbb2c23`**（`explore/project-copilot`，**未 push**；本交接文档提交在其后，当前 HEAD 以 `git log` 为准）；regutrace `explore/pfam-pack` @ **`ecaece1`**，worker `3c83553` 未改。既有未跟踪 `frontend/_tmp_16_*` 未动。
 
 Clean pack：`reference/regutrace-pfam-pack-2026-12-17/pack/plant-pfam-jaspar-v1/`（manifest sha `566b6506…3a9bda`）。旧 `plant-jaspar-2024-rbh` tainted，bundlers 已 fail-closed，release workflow 只接受新 pack。Clean-pack 500+100 α=.05 默认表：`runs/windows-x64/regutrace-pfam-500-100-2026-12-17/` — default **266 TF / 242,509 pairs**、extended **369 / 448,509**、full **415 / 1,019,988**、catalogue **5,510**（旧 260/237,311 仅历史对照，不是发布 baseline）；validate-db 与独立 verifier PASS。
 
