@@ -1,3 +1,5 @@
+> **2026-12-17 07:15 HKT push for office handoff**: the user authorized cloud push; `explore/project-copilot` is on `origin`; regutrace `explore/pfam-pack`, frozen `main`, and tag `regutrace-phase7-freeze` are pushed; worker already matched origin. “未 push” statements in the Phase 2/3 history below describe the state before this push.
+
 ## 2026-12-17 Phase 3/4 接续入口：license-clean pack 默认表 + Windows 便携构建
 
 先读同步盘 `docs/HANDOFF-2026-12-17-REGUTRACE-PHASE1-4.md`、`STATE.md` 与 `docs/REGUTRACE-CODE-REVIEW-2026-12-17.md`。本仓库 Phase 3/4 代码基线 **`dbb2c23`**（`explore/project-copilot`，**未 push**；本交接文档提交在其后，当前 HEAD 以 `git log` 为准）；regutrace `explore/pfam-pack` @ **`ecaece1`**，worker `3c83553` 未改。既有未跟踪 `frontend/_tmp_16_*` 未动。
