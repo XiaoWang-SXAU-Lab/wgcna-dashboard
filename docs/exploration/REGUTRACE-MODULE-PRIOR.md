@@ -26,6 +26,16 @@ Rust CLI tests cover broad versus specific TFs with equal module counts, zero-ov
 
 # 2026-12-17 Phase 2: final default relations prior in Module Explorer
 
+> **Phase 4 release update (2026-12-17)**: the release baseline is the license-clean
+> `plant-pfam-jaspar-v1` pack, re-run on 500+100 α=.05:
+> `runs/windows-x64/regutrace-pfam-500-100-2026-12-17/` — default **266 TF / 242,509 pairs**,
+> extended **369 / 448,509**, full **415 / 1,019,988**, catalogue **5,510**. The
+> 260 / 237,311 (extended 365 / 447,311; full 411 / 1,030,168) numbers below are the Phase 1/2
+> acceptance fixture produced with the historical internal pack, kept for verification history;
+> the UI always reads `layer_counts` from the imported DB rather than hard-coding either set.
+> Do not use `plant-jaspar-2024-rbh` for release (tainted; bundlers reject it). See
+> `docs/HANDOFF-2026-12-17-REGUTRACE-PHASE1-4.md` in the sync workspace.
+
 ReguTrace Phase 1 (`relations` finalize, in the regutrace repo) writes the filtered
 TF–target relation layers. The dashboard Phase 2 reads them by default; it never
 re-filters or re-derives the default table in Go/Vue. Rules are in the sync-drive
