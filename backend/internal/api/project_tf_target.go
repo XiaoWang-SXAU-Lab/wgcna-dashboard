@@ -223,6 +223,14 @@ func (h *ProjectHandler) tfTargetUpstream(w http.ResponseWriter, r *http.Request
 		h.modulePriorAnalysis(w, r, s, req.Module, modulePriorOptions{IncludeExtended: req.IncludeExtended, AllowLegacyPrior: req.AllowLegacyPrior})
 		return
 	}
+	// The genes-only branch is the historical ad-hoc query over the raw `pairs`
+	// table (`regutrace prior`). It is not the final relations layer, so it is
+	// subject to the same default raw-pairs rejection as the module path and
+	// requires the explicit audit opt-in.
+	if !req.AllowLegacyPrior {
+		http.Error(w, errLegacyPriorUnsupported.Error(), http.StatusBadRequest)
+		return
+	}
 	seen := map[string]struct{}{}
 	genes := make([]string, 0, len(req.Genes))
 	for _, gene := range req.Genes {
@@ -345,8 +353,11 @@ func (h *ProjectHandler) tfTargetUpstream(w http.ResponseWriter, r *http.Request
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"gene_count": len(genes),
-		"rows":       rows,
+		"gene_count":       len(genes),
+		"rows":             rows,
+		"prior_layer":      "legacy",
+		"include_extended": false,
+		"warnings":         []string{"LEGACY raw pairs prior (explicit allow_legacy_prior): ad-hoc module candidate rows only; no final relations layer, edges, coverage or catalogue statistics."},
 	})
 }
 

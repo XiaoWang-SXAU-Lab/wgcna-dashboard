@@ -153,3 +153,47 @@ func TestPackSpecificityMetadataUsesManifestFilename(t *testing.T) {
 		t.Fatalf("outside metadata accepted: %s", got)
 	}
 }
+
+func TestPackManifestDownstreamExposedOnlyWhenDeclared(t *testing.T) {
+	root := t.TempDir()
+	writeTestPack(t, root, "legacy-pack")
+	packs := ListReferencePacks(root)
+	if len(packs) != 1 || packs[0].Downstream != nil {
+		t.Fatalf("legacy pack without downstream reported a window: %+v", packs)
+	}
+
+	dir := writeTestPack(t, root, "window-pack")
+	path := filepath.Join(dir, "manifest.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	// Explicit downstream=0 must survive JSON serialisation (a non-pointer
+	// omitempty field would silently drop it and disable the pack override).
+	manifest["defaults"] = map[string]any{"promoter_len": 800, "downstream": 0, "pvalue": 0.0001}
+	raw, _ = json.Marshal(manifest)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	packs = ListReferencePacks(root)
+	var window *ReferencePackInfo
+	for i := range packs {
+		if packs[i].Key == "window-pack" {
+			window = &packs[i]
+		}
+	}
+	if window == nil || window.PromoterLen != 800 || window.Downstream == nil || *window.Downstream != 0 {
+		t.Fatalf("explicit pack window not exposed: %+v", packs)
+	}
+	rawInfo, err := json.Marshal(*window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawInfo), `"downstream":0`) {
+		t.Fatalf("downstream 0 dropped from pack info: %s", rawInfo)
+	}
+}

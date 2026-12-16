@@ -336,6 +336,14 @@ function priorPercent(value: number | null | undefined, fallback: string): strin
   return `${Number.isInteger(pct) ? pct : Number(pct.toFixed(1))}%`
 }
 
+function priorCoveragePct(cov: { fraction: number; partial?: boolean }): string {
+  const raw = Number(cov.fraction) * 100
+  if (!Number.isFinite(raw)) return '—'
+  // A lower-bound coverage must never be rounded up: 2/3 is 66.6%, not 66.7%.
+  const pct = cov.partial ? Math.floor(raw * 10) / 10 : raw
+  return pct.toFixed(1)
+}
+
 const priorActiveLayer = computed(() => priorAnalysis.value?.prior_layer ?? '')
 const priorActiveLayerIsDefault = computed(() => priorActiveLayer.value === 'default')
 const priorActiveLayerIsExtended = computed(() => priorActiveLayer.value === 'extended')
@@ -1141,7 +1149,7 @@ const termHeatOption = computed<EChartsOption>(() => {
           <span>{{ text('Include broad/extended（显式放宽，≤10%）', 'Include broad/extended (explicit, ≤10%)') }}</span>
         </label>
         <span class="small text-muted">
-          {{ text('默认关闭：只读 final default 表（tf_target_relations；≤2%，260 TF / 237,311 pairs）。打开后读取 extended 表（tf_target_relations_extended；≤10%，365 TF / 447,311 pairs）并显示警告；extended 绝不混入默认层。', 'Off by default: reads only the final default table (tf_target_relations; ≤2%, 260 TFs / 237,311 pairs). Turning it on reads the extended table (tf_target_relations_extended; ≤10%, 365 TFs / 447,311 pairs) with a warning; extended is never merged into the default layer.') }}
+          {{ text('默认关闭：只读 final default 表（tf_target_relations；≤2%；Phase 1 验收 DB 为 260 TF / 237,311 pairs）。打开后读取 extended 表（tf_target_relations_extended；≤10%；验收 DB 为 365 TF / 447,311 pairs）并显示警告；层计数以实际 layer_counts 为准，extended 绝不混入默认层。', 'Off by default: reads only the final default table (tf_target_relations; ≤2%; 260 TFs / 237,311 pairs for the Phase 1 acceptance DB). Turning it on reads the extended table (tf_target_relations_extended; ≤10%; 365 TFs / 447,311 pairs for that DB) with a warning; the actual layer_counts are authoritative and extended is never merged into the default layer.') }}
         </span>
       </div>
       <div v-if="priorShowExtendedWarning" class="alert alert-warning small py-2 mb-2" role="alert">
@@ -1184,13 +1192,19 @@ const termHeatOption = computed<EChartsOption>(() => {
         </div>
         <div v-if="priorAnalysis.module_coverage" class="mt-1">
           <b>{{ text('当前模块 coverage（本层）', 'Module coverage (this layer)') }}</b>:
-          {{ priorAnalysis.module_coverage.covered_genes.toLocaleString() }} / {{ priorAnalysis.module_coverage.module_genes.toLocaleString() }}
-          ({{ (priorAnalysis.module_coverage.fraction * 100).toFixed(1) }}%)
+          <template v-if="priorAnalysis.module_coverage.partial">≥ </template>{{ priorAnalysis.module_coverage.covered_genes.toLocaleString() }} / {{ priorAnalysis.module_coverage.module_genes.toLocaleString() }}
+          (<template v-if="priorAnalysis.module_coverage.partial">≥</template>{{ priorCoveragePct(priorAnalysis.module_coverage) }}%)
           {{ text('个模块基因至少有一条本层 prior 边', 'module genes have at least one edge in this layer') }}
           <span v-if="priorAnalysis.module_coverage.scanned_module_genes != null"> · {{ text('已扫描启动子', 'scanned promoters') }}: {{ priorAnalysis.module_coverage.scanned_module_genes.toLocaleString() }}</span>
+          <span v-if="priorAnalysis.module_coverage.partial" class="text-warning-emphasis">
+            · {{ text('下界（非精确覆盖率）：关系边被截断，只统计了已返回的边；未返回的边可能覆盖更多模块基因。', 'lower bound (not an exact coverage): only returned edges were counted; omitted edges may cover more module genes.') }}
+          </span>
         </div>
-        <div v-if="priorWindowText" class="mt-1"><b>{{ text('Promoter window', 'Promoter window') }}</b>: {{ priorWindowText }} ({{ text('TSS 上游/下游', 'upstream/downstream of TSS') }}) · {{ text('denominator = 101,040 scanned promoters（target_fraction 的分母）', 'denominator = 101,040 scanned promoters (target_fraction denominator)') }}</div>
-        <div v-if="priorAnalysis.edges_truncated" class="mt-1 text-warning-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>{{ text('后端返回的关系边已截断（edges_truncated=true，上限 50,000 条）；请聚焦单个 TF 查看完整边或使用层导出。', 'The returned relation edges were truncated (edges_truncated=true, 50,000 cap); focus a TF to inspect its edges or use the layer export.') }}</div>
+        <div v-if="priorWindowText || priorAnalysis.layer?.target_fraction_denominator != null" class="mt-1">
+          <template v-if="priorWindowText"><b>{{ text('Promoter window', 'Promoter window') }}</b>: {{ priorWindowText }} ({{ text('TSS 上游/下游', 'upstream/downstream of TSS') }})</template>
+          <template v-if="priorAnalysis.layer?.target_fraction_denominator != null"> · {{ text('target_fraction 分母（已扫描启动子）', 'target_fraction denominator (scanned promoters)') }}: {{ priorAnalysis.layer.target_fraction_denominator.toLocaleString() }}</template>
+        </div>
+        <div v-if="priorAnalysis.edges_truncated" class="mt-1 text-warning-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>{{ text('后端返回的关系边已截断（edges_truncated=true，上限 50,000 条）：图、tooltip 与 coverage 仅基于已返回的边，coverage 为下界（≥）。聚焦单个 TF 只能查看已返回的边；完整关系请使用当前层的导出。', 'The returned relation edges were truncated (edges_truncated=true, 50,000 cap): the graph, tooltip and coverage only use the returned edges and coverage is a lower bound (≥). Focusing a TF only shows returned edges; use the current-layer export for the complete relations.') }}</div>
         <div>{{ text('Fisher 单侧富集，背景为建网基因与已扫描启动子的交集；不是因果调控检验。相同 PWM 组不是独立证据。kME 是 TF 表达与当前模块 eigengene 的相关性，不表示激活或抑制。', 'One-sided Fisher enrichment against network genes intersected with scanned promoters; not causal regulation. Shared PWM groups are not independent evidence. kME is TF expression correlation with this module eigengene, not activation or repression.') }}</div>
         <div v-if="!priorAnalysis.enrichment_available">{{ text('旧库缺少已扫描启动子背景：仅展示候选计数，不计算富集和 FDR。请重新导出调控背景 DB。', 'This legacy prior lacks a scanned-promoter universe: counts only, no enrichment or FDR. Re-export a regulatory background DB.') }}</div>
         <div v-if="!priorAnalysis.correlation_available">{{ text('模块性状结果未计算或已过期：kME 不可用。未保留在建网基因中不等于没有表达。', 'Current module-trait results unavailable: kME not computed. Outside the network does not mean unexpressed.') }}</div>
@@ -1237,7 +1251,9 @@ const termHeatOption = computed<EChartsOption>(() => {
           :target-cap="priorAnalysis.layer?.target_cap ?? 2000"
         />
         <div v-else class="alert alert-light border small mt-2 mb-2">
-          <i class="bi bi-diagram-2 me-1"></i>{{ text('旧 prior 不含 TF–target 关系边（无 final relations 层），无法绘制调控子图；请导入 final tf_target_relations.db。', 'This prior has no TF–target relation edges (no final relations layer), so the regulatory subgraph cannot be drawn; import the final tf_target_relations.db.') }}
+          <i class="bi bi-diagram-2 me-1"></i>
+          <template v-if="priorActiveLayerIsDefault || priorActiveLayerIsExtended">{{ text('该 final 层响应未包含关系边（契约异常或 sidecar 版本过旧），无法绘制子图或核验 coverage；上方已给出 warning。请更新 ReguTrace 或重新导入/导出 final tf_target_relations.db。', 'This final-layer response did not include relation edges (contract violation or outdated sidecar), so the graph cannot be drawn and coverage cannot be verified; a warning is shown above. Update ReguTrace or re-import/export the final tf_target_relations.db.') }}</template>
+          <template v-else>{{ text('旧 prior 不含 TF–target 关系边（无 final relations 层），无法绘制调控子图；请导入 final tf_target_relations.db。', 'This prior has no TF–target relation edges (no final relations layer), so the regulatory subgraph cannot be drawn; import the final tf_target_relations.db.') }}</template>
         </div>
       </template>
       <template v-if="!priorError && priorDisplayRows.length">

@@ -46,6 +46,11 @@ docs `REGUTRACE-DEFAULT-SCHEME-2026-12-17.md` and
   to raw pairs. `allow_legacy_prior` is an explicit request-only audit/test opt-in
   (never exposed by the UI), and the Go contract additionally refuses any response
   whose `prior_layer` is `legacy`/missing unless that flag is set.
+  The same gate applies to the historical genes-only branch of
+  `POST /api/projects/{id}/tf-target/upstream` (no `module`): it runs the old
+  `regutrace prior` command over the raw `pairs` table, so it is audit-only and is
+  rejected by default too; with `allow_legacy_prior` it is labelled
+  `prior_layer: "legacy"` and carries no final-layer metadata.
 - `include_extended=true` sends `--include-extended`, which reads **only**
   `tf_target_relations_extended`. The Go contract rejects an extended layer returned
   without the flag and a default layer returned for the flag, so default and extended
@@ -104,7 +109,27 @@ rejects (HTTP 502 "invalid module prior layer") rather than displaying bad data:
 - layer key/prior_layer mismatches, missing `confidence_label`/`target_fraction`, and
   extended-without-flag / default-for-extended-flag are rejected;
 - module coverage is computed server-side from `edges` ∩ module genes
-  (`module_genes`, `covered_genes`, `fraction`, `scanned_module_genes`).
+  (`module_genes`, `covered_genes`, `fraction`, `scanned_module_genes`). Because the
+  sidecar caps `edges` at 50,000, a coverage derived from a truncated edge list is
+  only a **lower bound**: `module_coverage.partial=true` is set (and a warning is
+  added) whenever `edges_truncated` is true **or** `sum(rows[].module_targets)`
+  shows that some module edges were not returned. The UI renders it as
+  `≥ covered / module` and never rounds a lower bound up. If the final-layer
+  response contains no edges at all, coverage/graph are not fabricated: coverage is
+  omitted and a warning says it is unavailable.
+- additional cross-record invariants enforced after the review (see §Review):
+  duplicate row TF ids, missing `stat_weight`/`broad`/`is_representative`/
+  `truncated`/`n_targets_before_cap`/`mapping_status` are rejected; every edge's
+  TF must exist in the validated module rows (so broad/extended-only/non-representative
+  TFs cannot leak through the graph) and every edge target must be a member of the
+  current module; per-TF cap consistency is enforced for both default and extended
+  (`truncated=true` iff `n_targets_before_cap > target_cap`, `module_targets` never
+  exceeds the cap or the pre-cap count); `len(edges)` must equal
+  `sum(rows[].module_targets)` unless edges are truncated, in which case it is
+  flagged partial (more edges than the rows account for is rejected);
+  `layer` metadata is required for final layers; legacy audit responses have
+  `layer`/`layer_counts`/`edges`/`excluded`/catalogue/coverage stripped so they
+  cannot masquerade as a final layer.
 
 Provenance gains `prior_layer`, `include_extended`, `promoter_window` (e.g.
 `TSS -500/+100`), `promoter_upstream`, `promoter_downstream`, `threshold_alpha`,
@@ -126,7 +151,12 @@ checksum / network execution ID / module.
   evidence of no regulation. Missing catalogue → explicit "excluded unavailable
   (null)" text.
 - Coverage line: module genes covered by the current layer / module genes, plus the
-  existing covered/scanned-promoter counts; window/denominator line; warnings and
+  existing covered/scanned-promoter counts; when `module_coverage.partial` the line
+  is shown as `≥ covered / module (≥ x%)` with an explicit lower-bound note, and a
+  truncated `edges` response says that the graph/tooltip/coverage only use returned
+  edges (focusing a TF cannot recover edges the backend did not return; use the
+  layer export for the complete relations). Window/denominator line uses
+  `layer.target_fraction_denominator` instead of a hardcoded 101,040; warnings and
   provenance remain in the collapsible details.
 - Main table adds `confidence_label`, `stat_weight`, `target_fraction` (percent
   display), `truncated` (`top 2,000 of N`); the full-evidence table adds all new
@@ -164,6 +194,11 @@ checksum / network execution ID / module.
   are 500/100. A pack only overrides the window when it declares **both**
   `defaults.promoter_len` and `defaults.downstream`; the legacy pack manifest's
   single `promoter_len: 1000` is ignored (matching Phase 1 pipeline precedence).
+  The review fixed `packs.go` so `packManifestDefaults`/`ReferencePackInfo` actually
+  expose `downstream` (as `*int`, so an explicit pack default of 0 bp survives
+  `omitempty`) — before that fix the UI's `pack.downstream != null` check could
+  never be true. Switching to a pack that does not declare both fields now resets
+  the window to 500/100 instead of keeping a previously selected pack's window.
 - UI shows `Promoter window: TSS -500/+100` in the run header and overview; window is
   in job params, scan manifest, and the background manifest
   (`promoter_definition.window` plus upstream/downstream bp), and in the prior
@@ -272,3 +307,81 @@ Manifest/UI window: DB meta `promoter_upstream_bp=500` / `promoter_downstream_bp
 is what `module-prior` reports in `layer`, and the UI renders it in the default
 prior banner and provenance. The manifest also has `promoter_window {upstream:500,
 downstream:100}`.
+
+## Phase 2 code review (2026-12-17)
+
+Review of `6da9180` against `87ca15a` (23 files) using code-review-skill
+(`SKILL.md`, `reference/go.md`, `reference/vue.md`, `reference/typescript.md`,
+`reference/code-quality-universal.md`). Blocking/important findings were fixed in
+the follow-up commit; details and residual nits are in
+`_rsWGCNA-local/reviews/phase2-review.md` (local, not in the repo).
+
+### Important findings fixed
+
+1. **Coverage underestimation under edge truncation** (`module_prior_contract.go`):
+   coverage was computed from the returned `edges` with no indication that the
+   sidecar caps them at 50,000, so a truncated layer could report a too-small
+   `covered_genes`/`fraction` as if exact. Now `module_coverage.partial=true`
+   whenever `edges_truncated` is set **or** `sum(rows[].module_targets)` exceeds the
+   returned edge count; a warning is added; the UI shows `≥ covered / module (≥x%)`
+   and never rounds the lower bound up. Missing/empty edges with non-zero module
+   targets yield "coverage unavailable" rather than a fabricated 0/N.
+2. **Extended/default contract holes** (`module_prior_contract.go`): missing
+   `mapping_status`/`broad`/`is_representative`/`truncated`/`n_targets_before_cap`/
+   `stat_weight` were accepted for final layers; a non-strict unknown
+   `mapping_status` passed the default check; extended rows could exceed the 2,000
+   cap while staying inside the 10% fraction; edges were not tied to validated
+   rows/targets (a broad/non-representative/extended-only TF could leak into the
+   default graph); rows were not checked for duplicate TF ids; `layer` metadata was
+   optional. All are rejected now, and `len(edges)` vs `sum(module_targets)` is
+   cross-checked.
+3. **Legacy audit responses could carry final-layer metadata** (coverage, edges,
+   catalogue counts, layer). `allow_legacy_prior` now strips all final-only fields
+   and still appends the catalogue-unavailable warning.
+4. **Raw pairs were still readable by default through the genes-only branch** of
+   `POST /api/projects/{id}/tf-target/upstream` (`regutrace prior` on the raw
+   `pairs` table). That branch now requires `allow_legacy_prior`, returns the same
+   actionable 400 otherwise, and labels an opted-in response `prior_layer:
+   "legacy"` with a warning. Module Explorer only uses the module branch.
+5. **Pack downstream default was dead code** (`packs.go` + `ToolkitRegutraceView.vue`):
+   the frontend checked `pack.downstream != null`, but the Go pack manifest/info
+   never exposed `downstream`, so no pack could ever override the window. Added
+   `defaults.downstream` parsing and `ReferencePackInfo.Downstream` as `*int`
+   (explicit 0 survives `omitempty`). Switching to a legacy pack without both
+   fields now resets to 500/100 instead of keeping an earlier pack's window.
+6. **Length/UI consistency**: the prior denominator is read from
+   `layer.target_fraction_denominator` instead of hardcoded 101,040; the
+   `edges_truncated` copy no longer claims focusing a TF recovers the full edges;
+   the missing-edges empty state distinguishes final-layer contract failure from a
+   legacy prior; hardcoded 260/237,311 and 365/447,311 help text is marked as the
+   Phase 1 acceptance DB values (actual layer counts are authoritative).
+
+### Nits recorded, not changed
+
+- SVG edges are one tab stop each (up to 300) with no roving tabindex; the focus-TF
+  select and the alternative edge table mitigate this. Row-click-to-focus is
+  mouse-only, but the same focus is reachable from the keyboard via the select.
+- Target `node scale` uses degree in the rendered subgraph, while the TF node uses
+  full module target count; this is documented in the legend but the two node-size
+  meanings differ.
+- `truncated=true` table label is `top 2,000 of N` while tooltip/edge table say
+  `yes (top 2,000 of N)`; same data, different wording.
+- `RegulatoryGraph` target radius is capped at 13 while TF radius is capped at 18;
+  intentional visual hierarchy, not a data encoding.
+
+### Review verification (2026-12-17)
+
+- `go test ./internal/regutrace ./internal/api` PASS (new tests: lower-bound
+  coverage when edges were shortened with/without the flag; complete zero
+  coverage; missing/empty edges; row/edge count mismatch; cap consistency for
+  extended; missing flags; edge TF/target referential checks; legacy metadata
+  stripping; pack `downstream` exposure including explicit 0; genes-only raw
+  pairs rejection).
+- `go vet ./internal/regutrace ./internal/api` PASS.
+- Real final-DB acceptance re-run after the fixes:
+  `TestModulePriorRealFinalDB` PASS — default 260 TFs / 237,311 pairs, 223 rows /
+  3,656 edges, coverage 120/120 (`partial=false`); extended 365 / 447,311,
+  4,337 edges, broad rows=100, coverage 120/120; every new invariant held on the
+  real tables.
+- `pnpm exec vue-tsc -b` PASS; `pnpm exec vite build` PASS (existing chunk-size
+  warning only); `node --test src/utils/regulatoryGraph.test.ts` 9/9 PASS.

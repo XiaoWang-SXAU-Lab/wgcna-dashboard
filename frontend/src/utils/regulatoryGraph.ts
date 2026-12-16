@@ -247,11 +247,13 @@ export const GRAPH_PAD_TOP = 26
 export const GRAPH_PAD_BOTTOM = 18
 
 function edgeSort(a: RegulatoryEdgeInput, b: RegulatoryEdgeInput): number {
-  const wa = Number.isFinite(Number(a.stat_weight)) ? Number(a.stat_weight) : -1
-  const wb = Number.isFinite(Number(b.stat_weight)) ? Number(b.stat_weight) : -1
+  // `Number(null)` is 0, which would sort missing weights above real 0 weights;
+  // only an actual finite number represents a stat_weight.
+  const wa = typeof a.stat_weight === 'number' && Number.isFinite(a.stat_weight) ? a.stat_weight : -1
+  const wb = typeof b.stat_weight === 'number' && Number.isFinite(b.stat_weight) ? b.stat_weight : -1
   if (wb !== wa) return wb - wa
-  const sa = Number.isFinite(Number(a.n_sites)) ? Number(a.n_sites) : -1
-  const sb = Number.isFinite(Number(b.n_sites)) ? Number(b.n_sites) : -1
+  const sa = typeof a.n_sites === 'number' && Number.isFinite(a.n_sites) ? a.n_sites : -1
+  const sb = typeof b.n_sites === 'number' && Number.isFinite(b.n_sites) ? b.n_sites : -1
   if (sb !== sa) return sb - sa
   const tf = String(a.tf_id).localeCompare(String(b.tf_id))
   if (tf !== 0) return tf

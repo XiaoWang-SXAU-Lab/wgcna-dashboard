@@ -723,12 +723,14 @@ function onPackChange() {
     // Only a pack that declares BOTH upstream and downstream gets to override
     // the built-in -500/+100 default. Legacy packs only carry a stale
     // promoter_len=1000 (from the old 1 kb default); ignore that single field
-    // so the default window stays 500/100. Users can still override either
-    // value explicitly in Advanced.
-    if (pack.promoter_len && pack.downstream != null) {
-      promoterLen.value = pack.promoter_len
-      downstream.value = pack.downstream
-    }
+    // so the window falls back to 500/100 instead of retaining a window set
+    // by a previously selected pack. Users can still override either value
+    // explicitly in Advanced.
+    const packWindow = pack.promoter_len != null && pack.promoter_len > 0 && pack.downstream != null
+      ? { upstream: pack.promoter_len, downstream: pack.downstream }
+      : null
+    promoterLen.value = packWindow ? packWindow.upstream : 500
+    downstream.value = packWindow ? packWindow.downstream : 100
     if (pack.pvalue) pvalue.value = pack.pvalue
   }
   resetJob()
@@ -1574,7 +1576,7 @@ onBeforeUnmount(() => {
           <span v-if="!summary.site_only" class="rt-tag" :class="priorReady ? 'rt-tag-ok' : 'rt-tag-warn'">
             {{ priorReady ? text('可用于 WGCNA prior', 'Prior-ready') : text('仅 motif 候选，不可作 prior', 'Motif-only; not a prior') }}
           </span>
-          <span v-if="job" class="rt-tag" :title="text('本次运行的默认 promoter window：TSS 上游 500 bp / 下游 100 bp（PlantRegMap 风格）；可在高级设置中覆盖。', 'Promoter window of this run: 500 bp upstream / 100 bp downstream of TSS (PlantRegMap style); overridable in Advanced.')">
+          <span v-if="job" class="rt-tag" :title="text('本次运行的 promoter window：TSS 上游 500 bp / 下游 100 bp（PlantRegMap 风格默认值，可在高级设置或 pack 默认中覆盖）。', 'Promoter window of this run: 500 bp upstream / 100 bp downstream of TSS by default (PlantRegMap style); overridable in Advanced or by a pack default.')">
             {{ text('Promoter window', 'Promoter window') }}: TSS -{{ job.params.promoter_len }}/+{{ job.params.downstream }}
           </span>
         </div>

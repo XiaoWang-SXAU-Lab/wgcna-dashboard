@@ -34,11 +34,23 @@ func TestTFTargetPriorUploadAndModuleQuery(t *testing.T) {
 		t.Fatalf("tf_target input path = %q", state.State.Inputs["tf_target"].Path)
 	}
 
-	var body bytes.Buffer
-	_ = json.NewEncoder(&body).Encode(map[string]any{"genes": []string{"G1", "G2"}})
-	r := httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", &body)
+	// The genes-only (no module) branch reads the legacy raw `pairs` table. It
+	// must be rejected by default just like the module path.
+	var rawBody bytes.Buffer
+	_ = json.NewEncoder(&rawBody).Encode(map[string]any{"genes": []string{"G1", "G2"}})
+	r := httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", &rawBody)
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "tf_target_relations.db") {
+		t.Fatalf("genes-only legacy raw pairs on default path: %d %s", w.Code, w.Body.String())
+	}
+
+	var body bytes.Buffer
+	_ = json.NewEncoder(&body).Encode(map[string]any{"genes": []string{"G1", "G2"}, "allow_legacy_prior": true})
+	r = httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", &body)
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("upstream: %d %s", w.Code, w.Body.String())
@@ -58,7 +70,7 @@ func TestTFTargetPriorUploadAndModuleQuery(t *testing.T) {
 	}
 
 	var embedded bytes.Buffer
-	_ = json.NewEncoder(&embedded).Encode(map[string]any{"genes": []string{"G1\nG2"}})
+	_ = json.NewEncoder(&embedded).Encode(map[string]any{"genes": []string{"G1\nG2"}, "allow_legacy_prior": true})
 	r = httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", &embedded)
 	r.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
@@ -67,7 +79,7 @@ func TestTFTargetPriorUploadAndModuleQuery(t *testing.T) {
 		t.Fatalf("embedded newline: %d %s", w.Code, w.Body.String())
 	}
 
-	r = httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", strings.NewReader(`{"genes":["G1"]}garbage`))
+	r = httptest.NewRequest("POST", "/api/projects/"+id+"/tf-target/upstream", strings.NewReader(`{"genes":["G1"],"allow_legacy_prior":true}garbage`))
 	r.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, r)

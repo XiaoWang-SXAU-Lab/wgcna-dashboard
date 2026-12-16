@@ -9,7 +9,7 @@
   Tooltip / inspector / edge table all read the same edge record and formatters.
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import SimpleTable from './SimpleTable.vue'
 import { locale } from '../utils/i18n'
 import {
@@ -45,6 +45,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'update:focusTf', value: string): void }>()
 
+// Multiple graph instances must not share a DOM id for aria-labelledby.
+const titleId = useId()
 const maxEdges = ref(props.defaultMaxEdges)
 const hovered = ref<{ edgeId: string; x: number; y: number } | null>(null)
 const inspectedId = ref('')
@@ -159,7 +161,7 @@ function onNodeKey(event: KeyboardEvent, node: GraphNode) {
 }
 
 watch(
-  () => [props.edges, props.visibleTfIds, props.focusTf, props.moduleColor],
+  () => [props.edges, props.visibleTfIds, props.focusTf, props.moduleColor, maxEdges.value, props.targetCap, props.tfTargetCounts],
   () => {
     hovered.value = null
     if (inspectedId.value && !model.value.edges.some((e) => e.id === inspectedId.value)) inspectedId.value = ''
@@ -168,9 +170,9 @@ watch(
 </script>
 
 <template>
-  <section class="rg-wrap" aria-labelledby="rg-title">
+  <section class="rg-wrap" :aria-labelledby="titleId">
     <div class="d-flex align-items-center flex-wrap gap-2 mb-1">
-      <h6 id="rg-title" class="mb-0">{{ text('TF → target 调控子图（当前 prior 层）', 'TF → target regulatory subgraph (current prior layer)') }}</h6>
+      <h6 :id="titleId" class="mb-0">{{ text('TF → target 调控子图（当前 prior 层）', 'TF → target regulatory subgraph (current prior layer)') }}</h6>
       <span class="badge text-bg-light border">{{ text('边宽 = stat_weight · 边色 = confidence_label', 'width = stat_weight · colour = confidence_label') }}</span>
       <span class="small text-muted ms-auto">
         {{ text('边宽 = stat_weight；边色 = confidence_label；节点大小 = degree/TF target 数；节点颜色 = family/module', 'Edge width = stat_weight; edge colour = confidence_label; node size = degree/TF target count; node colour = family/module') }}

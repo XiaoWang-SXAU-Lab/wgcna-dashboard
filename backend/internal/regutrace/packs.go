@@ -22,12 +22,16 @@ type ReferencePackInfo struct {
 	MotifScope  string            `json:"motif_scope,omitempty"`
 	Tools       map[string]string `json:"tools,omitempty"`
 	PromoterLen int               `json:"promoter_len,omitempty"`
-	PValue      float64           `json:"pvalue,omitempty"`
-	GeneBiotype string            `json:"gene_biotype,omitempty"`
+	// Downstream is a pointer so an explicit pack default of 0 bp downstream is
+	// distinguishable from a legacy pack that does not declare a window at all.
+	Downstream  *int    `json:"downstream,omitempty"`
+	PValue      float64 `json:"pvalue,omitempty"`
+	GeneBiotype string  `json:"gene_biotype,omitempty"`
 }
 
 type packManifestDefaults struct {
 	PromoterLen *int     `json:"promoter_len"`
+	Downstream  *int     `json:"downstream"`
 	PValue      *float64 `json:"pvalue"`
 	GeneBiotype *string  `json:"gene_biotype"`
 }
@@ -88,6 +92,10 @@ func packInfo(key string, manifest packManifest) ReferencePackInfo {
 	}
 	if manifest.Defaults.PromoterLen != nil {
 		info.PromoterLen = *manifest.Defaults.PromoterLen
+	}
+	if manifest.Defaults.Downstream != nil {
+		v := *manifest.Defaults.Downstream
+		info.Downstream = &v
 	}
 	if manifest.Defaults.PValue != nil {
 		info.PValue = *manifest.Defaults.PValue

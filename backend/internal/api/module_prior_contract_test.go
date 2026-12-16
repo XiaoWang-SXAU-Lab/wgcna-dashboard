@@ -136,15 +136,22 @@ func TestModulePriorContractDefaultLayer(t *testing.T) {
 			t.Fatalf("extended warning leaked into default: %v", resp.Warnings)
 		}
 	}
-	// Coverage only counts module members, never foreign targets.
-	foreign := sampleDefaultPriorResponse()
-	extra := append(*foreign.Edges, regulatoryEdge{TFID: "TF9", TargetID: "NOT_IN_MODULE", ConfidenceLabel: "high", StatWeight: 1, TargetFraction: mpFloat(0.001)})
-	foreign.Edges = &extra
-	if err := applyModulePriorContract(&foreign, modulePriorOptions{}, moduleGenes); err != nil {
+	// The coverage denominator counts unique module members: duplicate or
+	// whitespace-padded network gene IDs must not inflate it.
+	dupes := sampleDefaultPriorResponse()
+	if err := applyModulePriorContract(&dupes, modulePriorOptions{}, []string{"G1", "G1", "G2", "G3", "G4", " "}); err != nil {
 		t.Fatal(err)
 	}
-	if foreign.ModuleCoverage.CoveredGenes != 3 || foreign.ModuleCoverage.Fraction != 0.75 {
-		t.Fatalf("foreign target counted in coverage: %+v", foreign.ModuleCoverage)
+	if dupes.ModuleCoverage == nil || dupes.ModuleCoverage.ModuleGenes != 4 || dupes.ModuleCoverage.CoveredGenes != 3 || dupes.ModuleCoverage.Fraction != 0.75 || dupes.ModuleCoverage.Partial {
+		t.Fatalf("duplicate module genes mishandled: %+v", dupes.ModuleCoverage)
+	}
+	// A foreign target in a final-layer edge list is a contract violation, not
+	// a coverage rounding detail: the graph must never draw outside the module.
+	foreign := sampleDefaultPriorResponse()
+	(*foreign.Edges)[0].TargetID = "NOT_IN_MODULE"
+	(*foreign.Edges)[0].TargetSymbol = "FOREIGN"
+	if err := applyModulePriorContract(&foreign, modulePriorOptions{}, moduleGenes); err == nil || !strings.Contains(err.Error(), "not in the current module") {
+		t.Fatalf("foreign target edge accepted: %v", err)
 	}
 }
 
@@ -159,16 +166,32 @@ func TestModulePriorDefaultLayerRejectsLeakage(t *testing.T) {
 		{"target_fraction percent units", func(r *modulePriorResponse) { r.Rows[0].TargetFraction = mpFloat(2.5) }, "0–1 fraction"},
 		{"missing target_fraction", func(r *modulePriorResponse) { r.Rows[0].TargetFraction = nil }, "missing target_fraction"},
 		{"non-representative row", func(r *modulePriorResponse) { r.Rows[0].IsRepresentative = mpBool(false) }, "non-representative"},
+		{"missing representative flag", func(r *modulePriorResponse) { r.Rows[0].IsRepresentative = nil }, "is_representative"},
+		{"missing broad flag", func(r *modulePriorResponse) { r.Rows[0].Broad = nil }, "broad"},
+		{"missing mapping_status row", func(r *modulePriorResponse) { r.Rows[0].MappingStatus = "" }, "mapping_status"},
+		{"unknown mapping_status row", func(r *modulePriorResponse) { r.Rows[0].MappingStatus = "something_else" }, "mapping_status"},
 		{"low confidence row", func(r *modulePriorResponse) { r.Rows[0].ConfidenceLabel = "low" }, "confidence_label low"},
 		{"missing confidence row", func(r *modulePriorResponse) { r.Rows[0].ConfidenceLabel = "" }, "confidence_label"},
 		{"exploratory mapping row", func(r *modulePriorResponse) { r.Rows[0].MappingStatus = "dbd_exploratory" }, "mapping_status"},
 		{"calibrated mapping row", func(r *modulePriorResponse) { r.Rows[0].MappingStatus = "dbd_calibrated" }, "mapping_status"},
 		{"stat_weight out of range", func(r *modulePriorResponse) { r.Rows[0].StatWeight = mpFloat(4.5) }, "stat_weight"},
+		{"missing stat_weight row", func(r *modulePriorResponse) { r.Rows[0].StatWeight = nil }, "stat_weight"},
 		{"edge target_fraction over 2 percent", func(r *modulePriorResponse) { (*r.Edges)[0].TargetFraction = mpFloat(0.05) }, "default 2%"},
 		{"edge low confidence", func(r *modulePriorResponse) { (*r.Edges)[0].ConfidenceLabel = "low" }, "confidence_label low"},
 		{"edge missing target", func(r *modulePriorResponse) { (*r.Edges)[0].TargetID = "" }, "missing tf_id or target_id"},
 		{"edge exploratory mapping", func(r *modulePriorResponse) { (*r.Edges)[0].MappingStatus = "dbd_exploratory" }, "mapping_status"},
 		{"edge stat_weight negative", func(r *modulePriorResponse) { (*r.Edges)[0].StatWeight = -0.1 }, "stat_weight"},
+		{"edge TF not in module rows", func(r *modulePriorResponse) { (*r.Edges)[0].TFID = "TF9" }, "not present in the validated"},
+		{"edge target outside module", func(r *modulePriorResponse) { (*r.Edges)[0].TargetID = "NOT_IN_MODULE" }, "not in the current module"},
+		{"edge missing n_targets_before_cap", func(r *modulePriorResponse) { (*r.Edges)[0].NTargetsBeforeCap = nil }, "n_targets_before_cap"},
+		{"row missing truncated flag", func(r *modulePriorResponse) { r.Rows[0].Truncated = nil }, "truncated"},
+		{"row missing n_targets_before_cap", func(r *modulePriorResponse) { r.Rows[0].NTargetsBeforeCap = nil }, "n_targets_before_cap"},
+		{"row truncated flag inconsistent with cap", func(r *modulePriorResponse) { r.Rows[0].Truncated = mpBool(true) }, "truncated=true"},
+		{"row target cap exceeded without truncated", func(r *modulePriorResponse) {
+			r.Rows[0].NTargetsBeforeCap = mpInt(2001)
+			r.Rows[0].IsRepresentative = mpBool(true)
+		}, "exceeds target_cap"},
+		{"layer metadata missing", func(r *modulePriorResponse) { r.Layer = nil }, "missing layer metadata"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,6 +205,136 @@ func TestModulePriorDefaultLayerRejectsLeakage(t *testing.T) {
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+func TestModulePriorCoverageIsLowerBoundWhenEdgesTruncated(t *testing.T) {
+	moduleGenes := []string{"G1", "G2", "G3", "G4"}
+	// Drop TF2->G3 (so G3 is no longer covered) while the module rows still
+	// report 3 module targets. Even with edges_truncated unset, the row/edge
+	// mismatch proves the edge list is incomplete and coverage is a lower bound.
+	resp := sampleDefaultPriorResponse()
+	short := (*resp.Edges)[:2]
+	resp.Edges = &short
+	resp.EdgesTruncated = false
+	if err := applyModulePriorContract(&resp, modulePriorOptions{}, moduleGenes); err != nil {
+		t.Fatalf("lower-bound coverage rejected: %v", err)
+	}
+	if !resp.EdgesTruncated {
+		t.Fatal("incomplete edge list not detected from module_targets")
+	}
+	cov := resp.ModuleCoverage
+	if cov == nil || !cov.Partial || cov.CoveredGenes != 2 || cov.ModuleGenes != 4 || cov.Fraction != 0.5 {
+		t.Fatalf("truncated coverage = %+v", cov)
+	}
+	joined := strings.Join(resp.Warnings, " ")
+	if !strings.Contains(joined, "LOWER BOUND") || !strings.Contains(joined, "2/4") || !strings.Contains(joined, "2 of 3") {
+		t.Fatalf("lower-bound warning missing or unclear: %v", resp.Warnings)
+	}
+
+	// A sidecar that reports edges_truncated=true is trusted even when the
+	// returned rows happen to account for every edge: coverage stays flagged.
+	flagged := sampleDefaultPriorResponse()
+	flagged.EdgesTruncated = true
+	if err := applyModulePriorContract(&flagged, modulePriorOptions{}, moduleGenes); err != nil {
+		t.Fatal(err)
+	}
+	if flagged.ModuleCoverage == nil || !flagged.ModuleCoverage.Partial {
+		t.Fatalf("flagged truncation lost: %+v", flagged.ModuleCoverage)
+	}
+
+	// More edges than the module rows account for is an inconsistency.
+	tooMany := sampleDefaultPriorResponse()
+	dup := append([]regulatoryEdge{}, *tooMany.Edges...)
+	dup = append(dup, dup[0])
+	tooMany.Edges = &dup
+	if err := applyModulePriorContract(&tooMany, modulePriorOptions{}, moduleGenes); err == nil || !strings.Contains(err.Error(), "exceed the 3 module targets") {
+		t.Fatalf("row/edge count mismatch accepted: %v", err)
+	}
+
+	// Missing edges degrade to "coverage unavailable" instead of a fabricated
+	// 0/N or N/N, with an explicit warning and no graph payload.
+	missing := sampleDefaultPriorResponse()
+	missing.Edges = nil
+	if err := applyModulePriorContract(&missing, modulePriorOptions{}, moduleGenes); err != nil {
+		t.Fatal(err)
+	}
+	if missing.ModuleCoverage != nil || missing.Edges != nil {
+		t.Fatalf("missing edges fabricated coverage/graph: %+v %v", missing.ModuleCoverage, missing.Edges)
+	}
+	if !strings.Contains(strings.Join(missing.Warnings, " "), "edges are absent") {
+		t.Fatalf("missing edges lack warning: %v", missing.Warnings)
+	}
+	empty := sampleDefaultPriorResponse()
+	noEdges := []regulatoryEdge{}
+	empty.Edges = &noEdges
+	if err := applyModulePriorContract(&empty, modulePriorOptions{}, moduleGenes); err != nil {
+		t.Fatal(err)
+	}
+	if empty.Edges != nil || empty.ModuleCoverage != nil || !strings.Contains(strings.Join(empty.Warnings, " "), "account for 3 module edges") {
+		t.Fatalf("empty edge list with module targets mishandled: edges=%v coverage=%+v warnings=%v", empty.Edges, empty.ModuleCoverage, empty.Warnings)
+	}
+	// An empty edge list with zero module targets is a complete 0-coverage result.
+	none := sampleDefaultPriorResponse()
+	none.Rows = nil
+	noEdges2 := []regulatoryEdge{}
+	none.Edges = &noEdges2
+	if err := applyModulePriorContract(&none, modulePriorOptions{}, moduleGenes); err != nil {
+		t.Fatal(err)
+	}
+	if none.ModuleCoverage == nil || none.ModuleCoverage.CoveredGenes != 0 || none.ModuleCoverage.ModuleGenes != 4 || none.ModuleCoverage.Partial {
+		t.Fatalf("complete zero coverage mishandled: %+v", none.ModuleCoverage)
+	}
+}
+
+func TestModulePriorExtendedCapAndLegacyMetadataCleared(t *testing.T) {
+	// Extended allows target_fraction up to 10%, but every TF is still capped
+	// at 2,000 targets. A non-truncated extended row with 5,000 targets must
+	// be rejected even though its 0.05 fraction is within the 10% limit.
+	ext := sampleDefaultPriorResponse()
+	ext.PriorLayer = "extended"
+	ext.Layer.Key = "extended"
+	ext.Layer.MaxTargetFraction = mpFloat(0.10)
+	ext.Rows[0].TargetFraction = mpFloat(0.05)
+	ext.Rows[0].Broad = mpBool(true)
+	ext.Rows[0].ConfidenceLabel = "low"
+	ext.Rows[0].NTargetsBeforeCap = mpInt(5000)
+	ext.Rows[0].ModuleTargets = 5000
+	if err := applyModulePriorContract(&ext, modulePriorOptions{IncludeExtended: true}, []string{"G1", "G2", "G3"}); err == nil || !strings.Contains(err.Error(), "exceeds target_cap 2000") {
+		t.Fatalf("extended cap violation accepted: %v", err)
+	}
+	// A correctly truncated extended row (n_targets_before_cap > cap) is fine.
+	ok := sampleDefaultPriorResponse()
+	ok.PriorLayer = "extended"
+	ok.Layer.Key = "extended"
+	ok.Layer.MaxTargetFraction = mpFloat(0.10)
+	ok.Rows[0].TargetFraction = mpFloat(0.05)
+	ok.Rows[0].Broad = mpBool(true)
+	ok.Rows[0].Truncated = mpBool(true)
+	ok.Rows[0].NTargetsBeforeCap = mpInt(5000)
+	ok.Rows[0].ModuleTargets = 2
+	(*ok.Edges)[0].TargetFraction = mpFloat(0.05)
+	if err := applyModulePriorContract(&ok, modulePriorOptions{IncludeExtended: true}, []string{"G1", "G2", "G3"}); err != nil {
+		t.Fatalf("valid truncated extended row rejected: %v", err)
+	}
+
+	// A legacy/audit response may not smuggle final-layer metadata or edges
+	// into the UI just because allow_legacy_prior was set.
+	legacy := sampleDefaultPriorResponse()
+	legacy.PriorLayer = "legacy"
+	legacy.Layer = &modulePriorLayer{Key: "default", TFCount: 260, PairCount: 237311}
+	legacy.LayerCounts = map[string]modulePriorLayerCounts{"default": {TFCount: 260, PairCount: 237311}}
+	legacy.CatalogueAvailable = true
+	legacy.Excluded = map[string]int{"broad": 105}
+	if err := applyModulePriorContract(&legacy, modulePriorOptions{AllowLegacyPrior: true}, []string{"G1", "G2", "G3"}); err != nil {
+		t.Fatalf("legacy audit response rejected: %v", err)
+	}
+	if legacy.PriorLayer != "legacy" || legacy.Layer != nil || legacy.LayerCounts != nil || legacy.Edges != nil || legacy.EdgesTruncated || legacy.Excluded != nil || legacy.CatalogueAvailable || legacy.CatalogueTFCount != 0 || legacy.ModuleCoverage != nil {
+		t.Fatalf("legacy response kept final-layer metadata: layer=%v layerCounts=%v edges=%v truncated=%v excluded=%v catalogue=%v coverage=%v",
+			legacy.Layer, legacy.LayerCounts, legacy.Edges, legacy.EdgesTruncated, legacy.Excluded, legacy.CatalogueAvailable, legacy.ModuleCoverage)
+	}
+	if !strings.Contains(strings.Join(legacy.Warnings, " "), "tf_catalogue") {
+		t.Fatalf("legacy catalogue warning missing: %v", legacy.Warnings)
 	}
 }
 
@@ -317,7 +470,7 @@ func TestModulePriorCatalogueUnavailableIsExplicit(t *testing.T) {
 			resp.CatalogueAvailable = tc.available
 			resp.Excluded = tc.excluded
 			resp.Warnings = nil
-			if err := applyModulePriorContract(&resp, modulePriorOptions{}, []string{"G1"}); err != nil {
+			if err := applyModulePriorContract(&resp, modulePriorOptions{}, []string{"G1", "G2", "G3"}); err != nil {
 				t.Fatal(err)
 			}
 			if resp.Excluded != nil {
@@ -339,7 +492,7 @@ func TestModulePriorCatalogueUnavailableIsExplicit(t *testing.T) {
 	// An empty but present map is a real (zero) breakdown, not "unavailable".
 	resp := sampleDefaultPriorResponse()
 	resp.Excluded = map[string]int{}
-	if err := applyModulePriorContract(&resp, modulePriorOptions{}, []string{"G1"}); err != nil {
+	if err := applyModulePriorContract(&resp, modulePriorOptions{}, []string{"G1", "G2", "G3"}); err != nil {
 		t.Fatal(err)
 	}
 	if !resp.CatalogueAvailable || resp.Excluded == nil || len(resp.Excluded) != 0 {

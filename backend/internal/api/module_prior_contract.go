@@ -63,6 +63,10 @@ type modulePriorCoverage struct {
 	CoveredGenes       int     `json:"covered_genes"`
 	Fraction           float64 `json:"fraction"`
 	ScannedModuleGenes int     `json:"scanned_module_genes"`
+	// Partial is true when the edge list was truncated/incomplete, so
+	// CoveredGenes/Fraction are only a lower bound: genes covered exclusively
+	// by edges that were not returned are not counted.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // regulatoryEdge is one TF-target relation restricted to the current module.
@@ -133,6 +137,20 @@ func applyModulePriorContract(resp *modulePriorResponse, opts modulePriorOptions
 	resp.PriorLayer = layer
 	resp.IncludeExtended = opts.IncludeExtended
 
+	if layer == "legacy" {
+		// A legacy raw-pairs prior has no final-layer metadata. Never let a
+		// legacy response carry graph edges, catalogue statistics or coverage
+		// that a caller could mistake for a final relations layer.
+		resp.Layer = nil
+		resp.LayerCounts = nil
+		resp.Edges = nil
+		resp.EdgesTruncated = false
+		resp.Excluded = nil
+		resp.CatalogueAvailable = false
+		resp.CatalogueTFCount = 0
+		resp.ModuleCoverage = nil
+	}
+
 	if resp.Layer != nil {
 		if key := strings.ToLower(strings.TrimSpace(resp.Layer.Key)); key != "" && key != layer {
 			return fmt.Errorf("sidecar layer key %q does not match prior_layer %q", key, layer)
@@ -153,7 +171,7 @@ func applyModulePriorContract(resp *modulePriorResponse, opts modulePriorOptions
 	}
 
 	if layer == "default" || layer == "extended" {
-		if err := validateModulePriorLayer(resp, layer); err != nil {
+		if err := validateModulePriorLayer(resp, layer, moduleGenes); err != nil {
 			return err
 		}
 	}
@@ -189,27 +207,106 @@ func applyModulePriorContract(resp *modulePriorResponse, opts modulePriorOptions
 		resp.Warnings = []string{}
 	}
 
-	if resp.Edges != nil && len(moduleGenes) > 0 {
-		members := make(map[string]bool, len(moduleGenes))
-		for _, gene := range moduleGenes {
-			if gene = strings.TrimSpace(gene); gene != "" {
-				members[gene] = true
-			}
-		}
-		covered := make(map[string]bool)
-		for _, edge := range *resp.Edges {
-			if members[edge.TargetID] {
-				covered[edge.TargetID] = true
-			}
-		}
-		resp.ModuleCoverage = &modulePriorCoverage{
-			ModuleGenes:        len(moduleGenes),
-			CoveredGenes:       len(covered),
-			Fraction:           float64(len(covered)) / float64(len(moduleGenes)),
-			ScannedModuleGenes: resp.GeneCount,
+	if layer == "default" || layer == "extended" {
+		if err := finalizeModulePriorEdges(resp, moduleGenes); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func moduleMembers(moduleGenes []string) map[string]bool {
+	members := make(map[string]bool, len(moduleGenes))
+	for _, gene := range moduleGenes {
+		if gene = strings.TrimSpace(gene); gene != "" {
+			members[gene] = true
+		}
+	}
+	return members
+}
+
+// finalizeModulePriorEdges derives module coverage from the full set of edges
+// that are actually returned. The sidecar caps the edge list (50,000 rows), so
+// a coverage computed from a truncated list can only be a lower bound. Module
+// rows carry the complete per-TF module target count, which lets us detect an
+// incomplete edge list even when the sidecar did not set edges_truncated.
+func finalizeModulePriorEdges(resp *modulePriorResponse, moduleGenes []string) error {
+	expectedEdges := 0
+	for i := range resp.Rows {
+		expectedEdges += resp.Rows[i].ModuleTargets
+	}
+	members := moduleMembers(moduleGenes)
+	if resp.Edges == nil {
+		if resp.EdgesTruncated {
+			return errors.New("edges_truncated is set but the module relation edges are missing")
+		}
+		resp.ModuleCoverage = nil
+		resp.Warnings = appendUniqueWarning(resp.Warnings,
+			"module relation edges are absent from this final-layer response; the regulatory graph and module coverage are unavailable.")
+		return nil
+	}
+	edges := *resp.Edges
+	if len(edges) == 0 {
+		if expectedEdges > 0 {
+			// Rows account for module edges but none were returned: treat this
+			// as missing edges rather than as a complete 0-coverage result.
+			resp.Edges = nil
+			resp.EdgesTruncated = false
+			resp.ModuleCoverage = nil
+			resp.Warnings = appendUniqueWarning(resp.Warnings,
+				fmt.Sprintf("module relation edges are absent although the module rows account for %d module edges; the regulatory graph and module coverage are unavailable.", expectedEdges))
+			return nil
+		}
+		if len(members) > 0 {
+			partial := resp.EdgesTruncated
+			resp.ModuleCoverage = &modulePriorCoverage{
+				ModuleGenes:        len(members),
+				CoveredGenes:       0,
+				Fraction:           0,
+				ScannedModuleGenes: resp.GeneCount,
+				Partial:            partial,
+			}
+			if partial {
+				resp.Warnings = appendUniqueWarning(resp.Warnings, moduleCoveragePartialWarning(resp.ModuleCoverage, len(edges), expectedEdges))
+			}
+		}
+		return nil
+	}
+	if len(edges) > expectedEdges {
+		return fmt.Errorf("relation edges (%d) exceed the %d module targets reported by the module rows", len(edges), expectedEdges)
+	}
+	if len(edges) < expectedEdges {
+		// The sidecar omitted or understated edges_truncated; the rows prove
+		// that some module edges are not in the response.
+		resp.EdgesTruncated = true
+	}
+	if len(members) == 0 {
+		resp.ModuleCoverage = nil
+		return nil
+	}
+	covered := make(map[string]bool)
+	for i := range edges {
+		if members[edges[i].TargetID] {
+			covered[edges[i].TargetID] = true
+		}
+	}
+	resp.ModuleCoverage = &modulePriorCoverage{
+		ModuleGenes:        len(members),
+		CoveredGenes:       len(covered),
+		Fraction:           float64(len(covered)) / float64(len(members)),
+		ScannedModuleGenes: resp.GeneCount,
+		Partial:            resp.EdgesTruncated,
+	}
+	if resp.ModuleCoverage.Partial {
+		resp.Warnings = appendUniqueWarning(resp.Warnings, moduleCoveragePartialWarning(resp.ModuleCoverage, len(edges), expectedEdges))
+	}
+	return nil
+}
+
+func moduleCoveragePartialWarning(cov *modulePriorCoverage, returnedEdges, expectedEdges int) string {
+	return fmt.Sprintf(
+		"module coverage is a LOWER BOUND (%d/%d): relation edges were truncated or incomplete (%d of %d module edges returned), so module genes covered only by omitted edges are not counted. 模块 coverage 为下界：关系边被截断，未返回的边可能覆盖更多模块基因。",
+		cov.CoveredGenes, cov.ModuleGenes, returnedEdges, expectedEdges)
 }
 
 func appendUniqueWarning(warnings []string, warning string) []string {
@@ -226,12 +323,29 @@ func appendUniqueWarning(warnings []string, warning string) []string {
 // rather than silently shown: broad/overbroad/non-representative/exploratory
 // relations must never leak into the default layer, and extended must never
 // exceed 10%.
-func validateModulePriorLayer(resp *modulePriorResponse, layer string) error {
+func validateModulePriorLayer(resp *modulePriorResponse, layer string, moduleGenes []string) error {
 	maxFraction := 0.02
 	if layer == "extended" {
 		maxFraction = 0.10
 	}
 	const eps = 1e-6
+
+	if resp.Layer == nil {
+		return fmt.Errorf("%s prior response is missing layer metadata", layer)
+	}
+	targetCap := 2000
+	if resp.Layer.TargetCap != nil {
+		if *resp.Layer.TargetCap <= 0 {
+			return fmt.Errorf("invalid layer target_cap %d", *resp.Layer.TargetCap)
+		}
+		targetCap = *resp.Layer.TargetCap
+	}
+	if resp.Layer.MaxTargetFraction != nil {
+		v := *resp.Layer.MaxTargetFraction
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > maxFraction+eps {
+			return fmt.Errorf("layer max_target_fraction %v is inconsistent with the %s limit %.2g", v, layer, maxFraction)
+		}
+	}
 
 	checkLabel := func(scope, id, label string) error {
 		label = strings.ToLower(strings.TrimSpace(label))
@@ -268,7 +382,7 @@ func validateModulePriorLayer(resp *modulePriorResponse, layer string) error {
 	}
 	checkWeight := func(scope, id string, weight *float64) error {
 		if weight == nil {
-			return nil
+			return fmt.Errorf("%s %s: missing stat_weight", scope, id)
 		}
 		v := *weight
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < -eps || v > 4+4*eps {
@@ -277,22 +391,28 @@ func validateModulePriorLayer(resp *modulePriorResponse, layer string) error {
 		return nil
 	}
 	checkMapping := func(scope, id, status string) error {
-		if layer != "default" {
-			return nil
+		s := strings.ToLower(strings.TrimSpace(status))
+		if s == "" {
+			return fmt.Errorf("%s %s: missing mapping_status in the %s layer", scope, id, layer)
 		}
-		s := strings.ToLower(status)
-		if strings.Contains(s, "exploratory") || strings.Contains(s, "calibrated") {
-			return fmt.Errorf("%s %s: mapping_status %q is not strict and is not allowed in the default layer", scope, id, status)
+		if layer == "default" {
+			if strings.Contains(s, "exploratory") || strings.Contains(s, "calibrated") || !strings.HasPrefix(s, "strict") {
+				return fmt.Errorf("%s %s: mapping_status %q is not strict and is not allowed in the default layer", scope, id, status)
+			}
 		}
 		return nil
 	}
 	checkRepresentative := func(scope, id string, representative *bool) error {
-		if representative != nil && !*representative {
+		if representative == nil {
+			return fmt.Errorf("%s %s: missing is_representative flag in the %s layer", scope, id, layer)
+		}
+		if !*representative {
 			return fmt.Errorf("%s %s: non-representative cluster member is not allowed in the %s layer", scope, id, layer)
 		}
 		return nil
 	}
 
+	rowTF := make(map[string]bool, len(resp.Rows))
 	for i := range resp.Rows {
 		row := &resp.Rows[i]
 		scope := "row"
@@ -300,6 +420,10 @@ func validateModulePriorLayer(resp *modulePriorResponse, layer string) error {
 		if id == "" {
 			return fmt.Errorf("row %d: missing tf_id", i+1)
 		}
+		if rowTF[id] {
+			return fmt.Errorf("row %s: duplicate tf_id in the %s layer", id, layer)
+		}
+		rowTF[id] = true
 		if err := checkLabel(scope, id, row.ConfidenceLabel); err != nil {
 			return err
 		}
@@ -312,12 +436,47 @@ func validateModulePriorLayer(resp *modulePriorResponse, layer string) error {
 		if err := checkFraction(scope, id, row.TargetFraction); err != nil {
 			return err
 		}
-		if layer == "default" && row.Broad != nil && *row.Broad {
+		if row.Broad == nil {
+			return fmt.Errorf("%s %s: missing broad flag in the %s layer", scope, id, layer)
+		}
+		if layer == "default" && *row.Broad {
 			return fmt.Errorf("%s %s: broad TF is not allowed in the default layer", scope, id)
 		}
 		if err := checkRepresentative(scope, id, row.IsRepresentative); err != nil {
 			return err
 		}
+		if row.Truncated == nil {
+			return fmt.Errorf("%s %s: missing truncated flag", scope, id)
+		}
+		if row.NTargetsBeforeCap == nil {
+			return fmt.Errorf("%s %s: missing n_targets_before_cap", scope, id)
+		}
+		before := *row.NTargetsBeforeCap
+		if before < 0 {
+			return fmt.Errorf("%s %s: invalid n_targets_before_cap %d", scope, id, before)
+		}
+		if row.ModuleTargets < 0 {
+			return fmt.Errorf("%s %s: invalid module_targets %d", scope, id, row.ModuleTargets)
+		}
+		if *row.Truncated {
+			if before <= targetCap {
+				return fmt.Errorf("%s %s: truncated=true but n_targets_before_cap %d does not exceed target_cap %d", scope, id, before, targetCap)
+			}
+			if row.ModuleTargets > targetCap {
+				return fmt.Errorf("%s %s: module_targets %d exceeds target_cap %d", scope, id, row.ModuleTargets, targetCap)
+			}
+		} else {
+			if before > targetCap {
+				return fmt.Errorf("%s %s: n_targets_before_cap %d exceeds target_cap %d without truncated=true", scope, id, before, targetCap)
+			}
+			if row.ModuleTargets > before {
+				return fmt.Errorf("%s %s: module_targets %d exceeds n_targets_before_cap %d", scope, id, row.ModuleTargets, before)
+			}
+		}
+	}
+	var members map[string]bool
+	if len(moduleGenes) > 0 {
+		members = moduleMembers(moduleGenes)
 	}
 	if resp.Edges != nil {
 		for i := range *resp.Edges {
@@ -340,9 +499,29 @@ func validateModulePriorLayer(resp *modulePriorResponse, layer string) error {
 			if err := checkFraction(scope, id, edge.TargetFraction); err != nil {
 				return err
 			}
-			if layer == "default" {
-				// Edges do not carry the broad flag in the 26-column contract;
-				// the 2% cap is enforced by target_fraction above.
+			// Edges do not carry broad/is_representative flags, so they must
+			// match a TF row that already passed the layer validation. This
+			// stops a broad, extended-only or non-representative TF from
+			// leaking into the default graph through the edge list.
+			if !rowTF[edge.TFID] {
+				return fmt.Errorf("edge %s: tf_id is not present in the validated %s module rows", id, layer)
+			}
+			if members != nil && !members[edge.TargetID] {
+				return fmt.Errorf("edge %s: target_id is not in the current module", id)
+			}
+			if edge.NTargetsBeforeCap == nil {
+				return fmt.Errorf("edge %s: missing n_targets_before_cap", id)
+			}
+			before := *edge.NTargetsBeforeCap
+			if before < 0 {
+				return fmt.Errorf("edge %s: invalid n_targets_before_cap %d", id, before)
+			}
+			if edge.Truncated {
+				if before <= targetCap {
+					return fmt.Errorf("edge %s: truncated=true but n_targets_before_cap %d does not exceed target_cap %d", id, before, targetCap)
+				}
+			} else if before > targetCap {
+				return fmt.Errorf("edge %s: n_targets_before_cap %d exceeds target_cap %d without truncated=true", id, before, targetCap)
 			}
 		}
 	}

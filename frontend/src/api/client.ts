@@ -1540,6 +1540,8 @@ export interface ModulePriorCoverage {
   covered_genes: number
   fraction: number
   scanned_module_genes?: number
+  /** True when the edge list was truncated/incomplete: covered/fraction are a lower bound. */
+  partial?: boolean
 }
 export interface ModulePriorAnalysis {
   gene_count: number

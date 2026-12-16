@@ -13,6 +13,7 @@ import {
   confidenceText,
   countToRadius,
   edgeTooltipFields,
+  familyColor,
   formatFraction,
   formatP,
   graphEdgeTableRows,
@@ -102,7 +103,8 @@ test('graph edges use stat_weight for width and confidence_label for colour, sam
 
   const node = (key: string, kind: 'tf' | 'target') => model.nodes.find((n) => n.key === key && n.kind === kind)!
   // TF node colour = family; target node colour = current module.
-  assert.equal(node('TF1', 'tf').color, node('TF1', 'tf').color)
+  assert.equal(node('TF1', 'tf').color, familyColor('MYB', ['bHLH', 'MYB']))
+  assert.notEqual(node('TF1', 'tf').color, '#6c757d', 'known family must not use the unknown colour')
   assert.notEqual(node('TF1', 'tf').color, node('TF2', 'tf').color, 'different families get different colours')
   assert.equal(node('G1', 'target').color, '#3182bd')
   // TF size = TF target count from the table (2 vs 1); target size = degree (G1=2 vs G2=1).
