@@ -122,13 +122,15 @@ bash scripts/build-macos-package.sh "$APP_DIR"
 `build-macos-package.sh` 调用 `bundle-regutrace-assets-macos.py` 生成同样的
 `tools/manifest.json` schema、pack 元数据和 `THIRD_PARTY_NOTICES.md`；app 在
 `Contents/Resources` 下发现 pack/tool，无需 `WGCNA_*` 变量。
-`build-info.json` 写入 `Contents/Resources`。DMG 中的 app 仍是 ad-hoc 签名，
-未做 Apple 公证。
+打包结果文件名稳定：app 固定为 `rsWGCNA.app`、DMG 固定为 `rsWGCNA.dmg`，
+签名清单为 `rsWGCNA-signed-SHA256SUMS.txt`（不带日期/版本后缀，成功打包后替换前一次同名文件，
+因此拖进 `/Applications` 永远只是同一个 `rsWGCNA.app`）。`build-info.json` 写入 `Contents/Resources`。
+DMG 中的 app 仍是 ad-hoc 签名，未做 Apple 公证。
 
 `build-macos-package.sh` 在 codesign 之后用签名后的文件字节重写
 `tools/manifest.json` 的工具 SHA-256（否则 macOS 的 `VerifyBundledTools` 会把
 hmmsearch/blastp 判为 `checksum_mismatch` 并拒绝 reference-pack 任务），然后重新校验；
-还会在 DMG 旁写 `rsWGCNA-<version>-<stamp>-signed-SHA256SUMS.txt`，记录最终签名后的
+还会在 DMG 旁写 `rsWGCNA-signed-SHA256SUMS.txt`，记录最终签名后的
 可执行文件与工具哈希。`build-info.json` 的 `exe_sha256` 是首次封签后的值，由于该文件
 写入后需要再次封签，最终签名后的主程序 hash 以上述 SHA256SUMS 为准。
 

@@ -35,10 +35,19 @@ output_dir="$(cd "$output_dir" && pwd -P)"
 
 dashboard="$(cd "$(dirname "$0")/.." && pwd -P)"
 stamp="$(date +%Y%m%d-%H%M%S)"
-bundle="$output_dir/rsWGCNA-$stamp.app"
+# Stable, user-facing names (no date/version suffix): the app that lands in
+# /Applications is always "rsWGCNA.app" and the disk image is "rsWGCNA.dmg".
+# Work happens in a hidden staging directory; only on success do we replace
+# the previous stable names.
+build_root="$output_dir/.rsWGCNA-package-$stamp"
+bundle="$build_root/rsWGCNA.app"
 resources="$bundle/Contents/Resources"
 macos="$bundle/Contents/MacOS"
 mkdir -p "$macos" "$resources"
+cleanup_package_stage() {
+  if [[ -d "$build_root" ]]; then rm -rf "$build_root"; fi
+}
+trap cleanup_package_stage EXIT
 
 cp "$app_dir/rsWGCNA" "$app_dir/rs-wgcna-worker" "$app_dir/regutrace" "$macos/"
 chmod 755 "$macos/rsWGCNA" "$macos/rs-wgcna-worker" "$macos/regutrace"
@@ -144,15 +153,14 @@ codesign --force --deep -s - "$bundle"
 
 # The re-seal must not invalidate the manifest hashes refreshed above. Fail
 # loudly rather than ship a DMG whose bundled ReguTrace tools are rejected.
-python3 - "$bundle" "$output_dir" "$version" "$stamp" <<'PY'
+python3 - "$bundle" "$build_root" <<'PY'
 import hashlib
 import json
 import pathlib
 import sys
 
 bundle = pathlib.Path(sys.argv[1])
-output_dir = pathlib.Path(sys.argv[2])
-version, stamp = sys.argv[3:5]
+outdir = pathlib.Path(sys.argv[2])
 root = bundle / "Contents" / "Resources" / "tools"
 manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
 for name, entry in manifest.get("tools", {}).items():
@@ -176,21 +184,30 @@ lines = [
     hashlib.sha256(path.read_bytes()).hexdigest() + "  " + rel
     for rel, path in files.items()
 ]
-(output_dir / f"rsWGCNA-{version}-{stamp}-signed-SHA256SUMS.txt").write_text(
+(outdir / "rsWGCNA-signed-SHA256SUMS.txt").write_text(
     "\n".join(lines) + "\n", encoding="utf-8"
 )
 print("signed executable/tool hashes verified against tools/manifest.json")
 PY
 
-mkdir -p "$output_dir/stage-$stamp"
-cp -R "$bundle" "$output_dir/stage-$stamp/"
-ln -s /Applications "$output_dir/stage-$stamp/Applications"
-dmg="$output_dir/rsWGCNA-$version-$stamp.dmg"
-hdiutil create -volname rsWGCNA -srcfolder "$output_dir/stage-$stamp" -ov -format UDZO "$dmg" >/dev/null
-rm -rf "$output_dir/stage-$stamp"
+mkdir -p "$build_root/stage"
+cp -R "$bundle" "$build_root/stage/"
+ln -s /Applications "$build_root/stage/Applications"
+dmg="$build_root/rsWGCNA.dmg"
+hdiutil create -volname rsWGCNA -srcfolder "$build_root/stage" -ov -format UDZO "$dmg" >/dev/null
+rm -rf "$build_root/stage"
 
 printf '%s  %s\n' "$(shasum -a 256 "$dmg" | awk '{print $1}')" "$(basename "$dmg")" \
-  >> "$output_dir/rsWGCNA-$version-$stamp-signed-SHA256SUMS.txt"
+  >> "$build_root/rsWGCNA-signed-SHA256SUMS.txt"
+
+# Replace the previous stable names only after the new DMG is complete. Build
+# intermediates stay hidden in build_root and are removed by the EXIT trap.
+rm -rf "$output_dir/rsWGCNA.app"
+mv "$bundle" "$output_dir/rsWGCNA.app"
+mv "$dmg" "$output_dir/rsWGCNA.dmg"
+mv "$build_root/rsWGCNA-signed-SHA256SUMS.txt" "$output_dir/rsWGCNA-signed-SHA256SUMS.txt"
+bundle="$output_dir/rsWGCNA.app"
+dmg="$output_dir/rsWGCNA.dmg"
 
 echo "macOS app: $bundle"
 echo "macOS DMG: $dmg"
