@@ -1,5 +1,8 @@
 ## 2026-12-17 Follow-up after user review：hub module mismatch / TF family / focused TF→target
 
+**同步（2026-12-17 15:00）**：已 commit+push dashboard `4e530e2` / regutrace `fa4bf53` / worker `4136720`（explore 分支，未 merge main）；发布 `releases/macos-arm64/v0.6.0-explore-4e530e2-4136720-fa4bf53-pfam-v1-2026-12-17/`。
+
+
 接续读 `docs/HANDOFF-2026-12-17-HUB-FOCUSED-FOLLOWUP.md`、`STATE.md` 顶部；证据 `runs/macos-arm64/hub-focused-features-2026-12-17/followup/`。
 
 用户反馈：换 module 仍 69 TF·88 edges；hover 没 TF family；TF 是否模块内；focused 不该有 trait，且缺 TF→target。修复：hubModuleMismatch 警示并隐藏 overlay（Run hub 后 greenyellow 94 TF·162 edges）；TF 范围（候选上游默认/网络内/仅本模块），hover 显示 family+成员关系（TF 是候选上游，cyan 0/69、blue 1/266 在 module）；focused tab 隐藏共享 Trait/Module 控件（focused 参数只有 genes/top_neighbors/weight_threshold/max_nodes，deps filter+network）；新增 `POST /api/projects/{id}/tf-target/genes` 和 focused TF overlay（33 节点 → 63 TF·82 边；输入基因 → 1 TF·1 边）。最终包 121157（DMG 659,902,607 B，sha256 `b3022b2…8ee2`）取代 113917。go/vue tests pass；console errors []。未 commit/push；原生窗口验收未做。

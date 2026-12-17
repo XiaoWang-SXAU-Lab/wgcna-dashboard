@@ -1,5 +1,8 @@
 ## 2026-12-17 Follow-up after user review：hub module mismatch / TF family / focused TF→target
 
+**同步（2026-12-17 15:00）**：已 commit+push dashboard `4e530e2` / regutrace `fa4bf53` / worker `4136720`（explore 分支，未 merge main）；发布 `releases/macos-arm64/v0.6.0-explore-4e530e2-4136720-fa4bf53-pfam-v1-2026-12-17/`。
+
+
 - **接续入口**：同步盘 `docs/HANDOFF-2026-12-17-HUB-FOCUSED-FOLLOWUP.md`、`STATE.md` 顶部；证据 `runs/macos-arm64/hub-focused-features-2026-12-17/followup/`。
 - **根因/修复**：换 module 时 hub 仍是旧 cyan → 新 hubModuleMismatch 警示、隐藏 overlay；Run hub 后 greenyellow 94 TF·162 edges。新增 TF 范围（候选上游默认/网络内/仅本模块），hover 显示 family + 成员关系（如 bHLH，in network · other module）；TF 是 upstream candidate，不是共表达 module 成员（cyan 0/69，blue 1/266）。focused tab 隐藏 Trait/Module 共享控件（trait 不参与 focused 参数/依赖）；新增 POST /api/projects/{id}/tf-target/genes 与 focused TF overlay（33 节点 → 63 TF·82 edges；输入基因 → 1 TF·1 edge）。focused hover family（HD-ZIP）生效。
 - **最终包**：rsWGCNA-20261217-121157.app / rsWGCNA-0.6.0-20261217-121157.dmg（659,902,607 B，sha256 `b3022b2…8ee2`，signed exe `614a3490…51a3`，worker `e6606c3c…43ffd0`，regutrace `b83a2389…7e44`）；codesign/hdiutil OK；取代 113917。
