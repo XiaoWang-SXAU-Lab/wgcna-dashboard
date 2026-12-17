@@ -4,7 +4,7 @@ import type { EChartsOption } from 'echarts'
 import { useProjectStore } from '../stores/project'
 import type { AnnotationRow, DetailResult, EnrichResult, ExpressionResult, FocusedFeatureResult, HubPriorityResult, HubResult, ModulePriorAnalysis, MtaitResult, ModulesResult, NetEdge, NetNode, NetworkResult, ReanResult, SampleInfo, TfTargetUpstreamRow } from '../api/client'
 import { getTfTargetGeneSet, getTfTargetUpstream } from '../api/client'
-import { getAnnotation, getEnrich, getEnrichGenes, getExpression, getSampleInfo, projectOutputUrl } from '../api/projects'
+import { getAnnotation, getAnnotationGenes, getEnrich, getEnrichGenes, getExpression, getSampleInfo, projectOutputUrl } from '../api/projects'
 import { locale } from '../utils/i18n'
 import { moduleColor } from '../utils/colors'
 import GsMmScatter from '../components/GsMmScatter.vue'
@@ -82,7 +82,7 @@ const hubBorderColor = ref('#0f172a')
 const nodeBorderColor = ref('#ffffff')
 const nodeBorderWidth = ref(1.5)
 const tfBorderColor = ref('#7c3aed')
-const tfBorderWidth = ref(4)
+const tfBorderWidth = ref(1.5)
 
 // Module Explorer -> Intra-module: optional TF-target overlay from the imported
 // tf_target prior (same module query as the candidate-TF tab; only the edges
@@ -91,9 +91,10 @@ const tfOverlayAvailable = computed(() => !!store.current?.state.inputs?.tf_targ
 const tfOverlayEnabled = ref(true)
 const tfOverlayLayer = ref<'default' | 'extended'>('default')
 const tfOverlayConfidence = ref<'all' | 'high' | 'medium'>('all')
-// Candidate = upstream TFs for this module (may not be coexpression members).
-// network = TFs present in any network module; module = only this coexpression module.
-const tfOverlayScope = ref<'candidate' | 'network' | 'module'>('candidate')
+// Default hub overlay: only TF→target edges whose target is a hub gene.
+// Show all TF relations: no external TF nodes; mark TF nodes already visible in
+// the current coexpression network and draw only visible-to-visible TF edges.
+const tfOverlayShowAllRelations = ref(false)
 const tfOverlayAnalysis = ref<ModulePriorAnalysis | null>(null)
 const tfOverlayLoading = ref(false)
 const tfOverlayError = ref('')
@@ -296,9 +297,10 @@ const goOntology = ref<'ALL' | 'MF' | 'BP' | 'CC'>('ALL')
 const showExportEnrich = ref(false)
 const enrichType = computed<'go' | 'kegg'>(() => (tab.value === 'kegg' ? 'kegg' : 'go'))
 const selectedModuleId = computed(() => store.draft.module_detail.select_module as string)
-const tfOverlayScopeLabel = computed(() => tfOverlayScope.value === 'candidate'
-  ? text('候选上游 TF', 'candidate upstream TFs')
-  : tfOverlayScope.value === 'network' ? text('网络内 TF', 'TFs in network') : text('仅本模块 TF', 'in-module TFs only'))
+const tfOverlayModeLabel = computed(() => tfOverlayShowAllRelations.value
+  ? text('当前可见网络中的全部 TF 关系', 'all TF relations in visible network')
+  : text('hub 相关 TF', 'hub-related TFs'))
+const tfOverlayHubGeneSet = computed(() => new Set((hub.value?.hub_genes ?? []).map((h) => h.gene)))
 const hubStaleMessage = computed(() => hubModuleMismatch.value
   ? text(`Module 选择已变（当前 hub: ${hub.value?.module || ''}）；请点击 Run hub 重新运行。`, `Module selection changed (current hub: ${hub.value?.module || ''}); click Run hub.`)
   : text('Hub 参数或引擎已变，请重新运行 hub。', 'Hub parameters or engine changed; run hub again.'))
@@ -503,9 +505,41 @@ const focusedNodeRows = computed(() => (focusedResult.value?.network.nodes ?? []
 const focusedEdgeRows = computed(() => [...(focusedResult.value?.network.edges ?? [])]
   .sort((a, b) => b.weight - a.weight)
   .map((e) => ({ source: e.source, target: e.target, weight: Number(e.weight).toFixed(4) })))
+const focusedAnnotationRows = ref<AnnotationRow[]>([])
+const focusedAnnotationByGene = computed<Record<string, AnnotationRow>>(() => {
+  const m: Record<string, AnnotationRow> = {}
+  for (const row of focusedAnnotationRows.value) m[row.gene_id] = row
+  return m
+})
+const focusedAnnotationGenes = computed(() => {
+  const s = new Set<string>()
+  for (const n of focusedResult.value?.network.nodes ?? []) s.add(n.id)
+  for (const n of focusedTfOverlayNetwork.value?.nodes ?? []) s.add(n.id)
+  return [...s].sort()
+})
+let focusedAnnotationRequest = 0
+async function loadFocusedAnnotations() {
+  const request = ++focusedAnnotationRequest
+  const genes = focusedAnnotationGenes.value
+  if (!store.id || !genes.length) {
+    focusedAnnotationRows.value = []
+    return
+  }
+  try {
+    const rows = await getAnnotationGenes(store.id, genes)
+    if (request === focusedAnnotationRequest) focusedAnnotationRows.value = rows
+  } catch {
+    if (request === focusedAnnotationRequest) focusedAnnotationRows.value = []
+  }
+}
+watch([focusedAnnotationGenes, () => store.id], () => { void loadFocusedAnnotations() }, { immediate: true })
 const focusedGeneMap = computed<Record<string, string>>(() => {
   const m: Record<string, string> = {}
-  for (const n of focusedResult.value?.network.nodes ?? []) m[n.id] = geneMap.value[n.id] || n.id
+  const nodes = focusedTfOverlayNetwork.value?.nodes ?? focusedResult.value?.network.nodes ?? []
+  for (const n of nodes) {
+    const a = focusedAnnotationByGene.value[n.id]
+    m[n.id] = labelOverrides.value[n.id] || a?.symbol || a?.gene_name || n.id
+  }
   return m
 })
 const focusedFilteredEnrich = computed(() => {
@@ -548,31 +582,48 @@ function primaryPlantRegMapEvidence(raw?: string): string {
   if (s.includes('motif')) return 'motif'
   return ''
 }
-function tfInOverlayScope(tfId: string): boolean {
-  if (tfOverlayScope.value === 'candidate') return true
-  const color = geneColorByName.value.get(tfId)
-  if (tfOverlayScope.value === 'network') return color !== undefined
-  return color === hubModule.value
-}
 const tfOverlayEdges = computed(() => {
   const a = tfOverlayAnalysis.value
   const net = displayNetwork.value
   if (!a || !net || !tfOverlayEnabled.value) return []
   const edges = Array.isArray(a.edges) ? a.edges : []
   const visible = new Set(net.nodes.map((n) => n.id))
-  return edges.filter((e) => visible.has(e.target_id) && tfInOverlayScope(e.tf_id) && (tfOverlayIsPlantRegmap.value || tfOverlayConfidence.value === 'all' || e.confidence_label === tfOverlayConfidence.value))
+  const base = edges.filter((e) => visible.has(e.target_id) && (tfOverlayIsPlantRegmap.value || tfOverlayConfidence.value === 'all' || e.confidence_label === tfOverlayConfidence.value))
+  if (tfOverlayShowAllRelations.value) return base.filter((e) => visible.has(e.tf_id))
+  const hubs = tfOverlayHubGeneSet.value
+  return base.filter((e) => hubs.has(e.target_id))
+})
+const tfOverlayTfIds = computed(() => {
+  const ids = new Set<string>()
+  for (const e of tfOverlayEdges.value) ids.add(e.tf_id)
+  if (tfOverlayShowAllRelations.value && displayNetwork.value) {
+    const visible = new Set(displayNetwork.value.nodes.map((n) => n.id))
+    for (const row of tfOverlayAnalysis.value?.rows ?? []) if (visible.has(row.tf_id)) ids.add(row.tf_id)
+  }
+  return ids
 })
 const tfOverlayStats = computed(() => ({
   edges: tfOverlayEdges.value.length,
-  tfs: new Set(tfOverlayEdges.value.map((e) => e.tf_id)).size,
+  tfs: tfOverlayTfIds.value.size,
 }))
-const tfOverlayHasEdges = computed(() => Array.isArray(tfOverlayAnalysis.value?.edges) && (tfOverlayAnalysis.value?.edges?.length ?? 0) > 0)
+const tfOverlayPriorHasEdges = computed(() => Array.isArray(tfOverlayAnalysis.value?.edges) && (tfOverlayAnalysis.value?.edges?.length ?? 0) > 0)
+const tfOverlayEmptyMessage = computed(() => {
+  if (!tfOverlayAnalysis.value) return ''
+  if (!tfOverlayPriorHasEdges.value) return text('此 prior 没有边级信息', 'No edge-level data in this prior')
+  if (tfOverlayStats.value.edges > 0) return ''
+  if (tfOverlayShowAllRelations.value) {
+    return tfOverlayStats.value.tfs > 0
+      ? text(`当前可见网络已标记 ${tfOverlayStats.value.tfs} 个 TF 节点，但没有可见的 TF→target 边。`, `Marked ${tfOverlayStats.value.tfs} TF node(s) in the visible network, but no visible TF→target edge.`)
+      : text('当前可见网络内没有 TF 节点或 TF→target 边。', 'No TF node or TF→target edge in the visible network.')
+  }
+  return text('没有指向 hub 基因的 TF→target 边。勾选 Show all TF relations 可查看当前可见网络里的 TF 关系。', 'No TF→target edge targets a hub gene. Tick Show all TF relations to inspect TFs already in the visible network.')
+})
 const tfOverlayNetwork = computed<NetworkResult | null>(() => {
   const net = displayNetwork.value
   if (!net || !tfOverlayEnabled.value) return null
   const tfEdges = tfOverlayEdges.value
-  if (!tfEdges.length) return null
-  const tfIds = new Set(tfEdges.map((e) => e.tf_id))
+  const tfIds = tfOverlayTfIds.value
+  if (!tfEdges.length && tfIds.size === 0) return null
   const rows = new Map((tfOverlayAnalysis.value?.rows ?? []).map((r) => [r.tf_id, r]))
   const existing = new Map(net.nodes.map((n) => [n.id, n]))
   const colorMap = geneColorByName.value
@@ -807,6 +858,12 @@ const geneMap = computed<Record<string, string>>(() => {
     const a = anno.get(n.id)
     m[n.id] = labelOverrides.value[n.id] || a?.symbol || a?.gene_name || n.id
   }
+  return m
+})
+
+const annotationMap = computed<Record<string, AnnotationRow>>(() => {
+  const m: Record<string, AnnotationRow> = {}
+  for (const row of annotationRows.value) m[row.gene_id] = row
   return m
 })
 
@@ -1218,7 +1275,7 @@ const termHeatOption = computed<EChartsOption>(() => {
                 </div>
                 <ul class="small mb-0 ps-3">
                   <li>{{ text('TF→target 边来自 Data Import 的 tf_target prior（default/extended 可选），只画 target 在当前共表达网络里的边。', 'TF→target edges come from the tf_target prior imported in Data Import (default/extended selectable); only targets in the current coexpression network are drawn.') }}</li>
-                  <li>{{ text('TF 是候选上游 TF：用本模块基因查询 prior，可不在该共表达模块内（例 cyan 0/69、blue 1/266）。TF 范围：候选上游 = 全部；网络内 = 任意网络模块；仅本模块 = 同模块。hover TF 节点显示 family（如 MYB / bHLH；PlantRegMap 无 family 字段则 n/a）与成员关系。', 'TFs are candidate upstream regulators queried with this module\'s genes and need not be coexpression members (e.g. cyan 0/69, blue 1/266). TF set: upstream candidates = all; in network = any network module; in this module = same module. Hovering a TF node shows its family (e.g. MYB / bHLH; n/a when PlantRegMap has no family field) and membership.') }}</li>
+                  <li>{{ text('默认只画 target 为 hub gene 的 TF→target 边（hub 相关 TF）。勾选 Show all TF relations 后不新增外部 TF：只标记当前可见共表达网络里属于 TF 的节点，并画这些 TF 与其它可见网络节点之间的 TF→target 边。hover 显示 family（ReguTrace 如 MYB / bHLH；PlantRegMap 无 family 字段则 n/a）与成员关系。TF 节点只用边框区别（默认 1.5px），大小仍按同一 degree 规则；TF→target 边不计入 degree。', 'Default: only TF→target edges whose target is a hub gene (hub-related TFs). With Show all TF relations, no external TFs are added: only nodes already in the visible coexpression network that are TFs are marked, and TF→target edges between visible network nodes are drawn. Hover shows family (ReguTrace: MYB / bHLH; PlantRegMap n/a) and membership. TF styling is only a border (default 1.5px); size follows the same degree rule and TF→target edges do not count toward degree.') }}</li>
                   <li>{{ text('ReguTrace 边色 = confidence_label、边宽 = stat_weight；PlantRegMap 边色 = evidence 类型（多 tag 时取 FunTFBS > motif_CE > motif）、宽度统一。箭头 TF→target。', 'ReguTrace edge colour = confidence_label, width = stat_weight; PlantRegMap edge colour = evidence type (FunTFBS > motif_CE > motif when multiple), uniform width. Arrow TF→target.') }}</li>
                   <li>{{ text('TF 节点用紫色边框；默认 Node color=hub 时，hub gene 与普通节点填充色不同。', 'TF nodes use a purple border; with the default Node color=hub, hub genes and other nodes have different fills.') }}</li>
                   <li>{{ text('只绘制 target 在当前共表达网络里的边；共表达边仍按 weight 着色。', 'Only edges whose target is in the current coexpression network are drawn; coexpression edges still colour by weight.') }}</li>
@@ -1235,22 +1292,17 @@ const termHeatOption = computed<EChartsOption>(() => {
                   <select v-model="tfOverlayConfidence" class="form-select form-select-sm"><option value="all">all</option><option value="high">high</option><option value="medium">medium</option></select>
                 </label>
               </div>
-              <label class="small mb-0 d-block">{{ text('TF 范围', 'TF set') }}
-                <select v-model="tfOverlayScope" class="form-select form-select-sm">
-                  <option value="candidate">{{ text('候选上游 TF（可不在模块内）', 'upstream candidates (may be outside module)') }}</option>
-                  <option value="network">{{ text('网络内 TF（任意模块）', 'TFs in network (any module)') }}</option>
-                  <option value="module">{{ text('仅本模块 TF', 'in this module only') }}</option>
-                </select>
-              </label>
+              <label class="small mb-0 d-flex align-items-center gap-1"><input type="checkbox" class="form-check-input" v-model="tfOverlayShowAllRelations" />{{ text('Show all TF relations（仅当前可见网络）', 'Show all TF relations (visible network only)') }}</label>
               <div class="d-flex gap-2 align-items-center">
                 <label class="small mb-0 flex-fill d-flex align-items-center gap-1">{{ text('TF 边框色', 'TF border') }}<input type="color" v-model="tfBorderColor" class="form-control form-control-color form-control-sm" /></label>
-                <label class="small mb-0 flex-fill">{{ text('粗细', 'Width') }} <b>{{ tfBorderWidth }}</b><input type="range" class="form-range" min="1" max="8" step="0.5" v-model.number="tfBorderWidth" /></label>
+                <label class="small mb-0 flex-fill">{{ text('粗细', 'Width') }} <b>{{ tfBorderWidth }}</b><input type="range" class="form-range" min="0.5" max="8" step="0.5" v-model.number="tfBorderWidth" /></label>
               </div>
               <div v-if="tfOverlayLoading" class="small text-muted">{{ text('加载中…', 'Loading…') }}</div>
               <div v-else-if="tfOverlayError" class="small text-warning">{{ tfOverlayError }}</div>
-              <div v-else-if="tfOverlayAnalysis && !tfOverlayHasEdges" class="small text-muted">{{ text('此 prior 没有边级信息', 'No edge-level data in this prior') }}</div>
-              <div v-else-if="tfOverlayAnalysis && tfOverlayStats.edges === 0" class="small text-muted">{{ text('此 TF 范围无可见 TF→target 边；可换 TF 范围。', 'No visible TF→target edges in this TF set; try another TF set.') }}</div>
-              <div v-else-if="tfOverlayAnalysis" class="small text-muted">{{ tfOverlayStats.tfs }} TF · {{ tfOverlayStats.edges }} {{ text('条边', 'edges') }}</div>
+              <template v-else-if="tfOverlayAnalysis">
+                <div v-if="tfOverlayEmptyMessage" class="small text-muted">{{ tfOverlayEmptyMessage }}</div>
+                <div v-else class="small text-muted">{{ tfOverlayStats.tfs }} TF · {{ tfOverlayStats.edges }} {{ text('条边', 'edges') }}</div>
+              </template>
             </template>
           </template>
         </template>
@@ -1371,7 +1423,7 @@ const termHeatOption = computed<EChartsOption>(() => {
         </div>
         <div v-if="displayMode === 'full' && (displayNetwork?.edges.length ?? 0) > 2000" class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ text('完整诱导子图边数较多，渲染可能较慢（不会静默截断）。', 'Full induced graph has many edges and may render slowly (no silent truncation).') }}</div>
         <div v-else-if="largeNetwork" class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ text('网络较大，可能较慢', 'Large network, may be slow') }}（{{ netNodeCount }} / {{ netEdgeCount }}）</div>
-        <div v-if="tfOverlayAnalysis" class="small text-muted mb-1">TF→target（{{ tfOverlayScopeLabel }}）：{{ tfOverlayStats.tfs }} TF · {{ tfOverlayStats.edges }} {{ text('条边', 'edges') }}<span v-if="!tfOverlayHasEdges"> · {{ text('此 prior 无 edge-level 信息', 'no edge-level data in this prior') }}</span></div>
+        <div v-if="tfOverlayAnalysis && tfOverlayPriorHasEdges" class="small text-muted mb-1">TF→target（{{ tfOverlayModeLabel }}）：{{ tfOverlayStats.tfs }} TF · {{ tfOverlayStats.edges }} {{ text('条边', 'edges') }}<span v-if="tfOverlayStats.edges === 0"> · {{ tfOverlayEmptyMessage }}</span></div>
         <NetworkGraph
           :network="tfOverlayNetwork ?? displayNetwork ?? hub.network"
           :layout="layout"
@@ -1386,6 +1438,7 @@ const termHeatOption = computed<EChartsOption>(() => {
           :label-size="labelSize"
           :label-mode="labelMode"
           :gene-map="geneMap"
+          :annotations="annotationMap"
           :color-mode="colorMode"
           :node-low-color="nodeLowColor"
           :node-high-color="nodeHighColor"
@@ -1785,6 +1838,7 @@ const termHeatOption = computed<EChartsOption>(() => {
           :label-size="labelSize"
           :label-mode="focusedLabelMode"
           :gene-map="focusedGeneMap"
+          :annotations="focusedAnnotationByGene"
           color-mode="module"
           :node-low-color="nodeLowColor"
           :node-high-color="nodeHighColor"

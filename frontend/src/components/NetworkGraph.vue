@@ -12,7 +12,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import cytoscape from 'cytoscape'
 import fcose from 'cytoscape-fcose'
-import type { NetworkResult, NetNode } from '../api/client'
+import type { AnnotationRow, NetworkResult, NetNode } from '../api/client'
 import { mixHex } from '../utils/colors'
 import { CONFIDENCE_COLORS, confidenceColor, normalizeConfidence } from '../utils/regulatoryGraph'
 import { locale } from '../utils/i18n'
@@ -51,6 +51,8 @@ const props = defineProps<{
   // Optional hub TF-target overlay styling (only active when nodes carry is_tf / edges carry kind=tf_target).
   tfBorderColor?: string
   tfBorderWidth?: number
+  // Optional gene annotation rows by gene id (symbol/name/description hover).
+  annotations?: Record<string, AnnotationRow>
 }>()
 
 const emit = defineEmits<{
@@ -83,15 +85,14 @@ const tfEdgeLegendItems = computed(() => {
   return Object.entries(CONFIDENCE_COLORS).map(([label, color]) => ({ label, color }))
 })
 
-// degree = the degree in the *currently displayed* graph. In Hub-centric mode
-// this makes hubs clearly larger (many neighbours) and non-hubs smaller; in
-// Sparse/Full it reflects the displayed edge budget. This is a display-layer
-// metric, distinct from the worker's full-subgraph degree (n.degree) shown in
-// the tooltip.
+// Coexpression degree in the *currently displayed* graph. TF-target overlay
+// edges are excluded: TF styling is only a border; an overlay must not resize
+// ordinary nodes or turn TF nodes into a separate size class.
 const displayDegree = computed(() => {
   const m = new Map<string, number>()
   for (const n of props.network.nodes) m.set(n.id, 0)
   for (const e of props.network.edges) {
+    if (e.kind === 'tf_target') continue
     m.set(e.source, (m.get(e.source) ?? 0) + 1)
     m.set(e.target, (m.get(e.target) ?? 0) + 1)
   }
@@ -180,6 +181,9 @@ function buildElements() {
         tfFamily: n.tf_family || '',
         tfInNetwork: !!n.tf_in_network,
         tfInModule: !!n.tf_in_module,
+        annotationSymbol: props.annotations?.[n.id]?.symbol || '',
+        annotationName: props.annotations?.[n.id]?.gene_name || '',
+        annotationDesc: props.annotations?.[n.id]?.description || '',
         moduleColor: n.color,
         fill: fillFor(n, cmin, cmax),
       },
@@ -225,6 +229,9 @@ function applyVisuals() {
     el.data('tfFamily', n.tf_family || '')
     el.data('tfInNetwork', !!n.tf_in_network)
     el.data('tfInModule', !!n.tf_in_module)
+    el.data('annotationSymbol', props.annotations?.[n.id]?.symbol || '')
+    el.data('annotationName', props.annotations?.[n.id]?.gene_name || '')
+    el.data('annotationDesc', props.annotations?.[n.id]?.description || '')
     el.data('moduleColor', n.color)
   }
   cy.style(buildStyle())
@@ -265,7 +272,7 @@ function buildStyle(): any[] {
       style: {
         'background-color': 'data(fill)',
         'border-color': (el: any) => (el.data('isTF') ? (props.tfBorderColor || '#7c3aed') : el.data('isHub') ? props.hubBorderColor : props.nodeBorderColor),
-        'border-width': (el: any) => (el.data('isTF') ? (props.tfBorderWidth ?? 4) : props.nodeBorderWidth),
+        'border-width': (el: any) => (el.data('isTF') ? (props.tfBorderWidth ?? 1.5) : props.nodeBorderWidth),
         'width': 'data(size)',
         'height': 'data(size)',
         'label': (el: any) => (showLabel(el) ? el.data('label') : ''),
@@ -466,6 +473,15 @@ function hideTooltip() {
   if (tooltip.value) tooltip.value.style.display = 'none'
 }
 
+function annotationHtml(d: any): string {
+  const parts: string[] = []
+  if (d.annotationSymbol && d.annotationSymbol !== d.label) parts.push('symbol ' + esc(d.annotationSymbol))
+  if (d.annotationName) parts.push('name ' + esc(d.annotationName))
+  if (d.annotationDesc && d.annotationDesc !== d.annotationName) parts.push('description ' + esc(d.annotationDesc))
+  if (!parts.length) return ''
+  return '<div>annotation · ' + parts.join(' · ') + '</div>'
+}
+
 onMounted(() => {
   if (!container.value) return
   cy = cytoscape({
@@ -481,7 +497,7 @@ onMounted(() => {
     if (d.isFocused) {
       const frows = ['degree ' + (displayDegree.value.get(d.id) ?? d.degree), 'TOM strength ' + Number(d.tomStrength ?? 0).toFixed(2), 'module ' + d.moduleColor]
       const tfline = d.isTF ? '<div>TF · family ' + esc(d.tfFamily || 'n/a') + ' · upstream candidate</div>' : ''
-      showTooltip(e, '<div class="fw-semibold">' + esc(d.label) + '</div><div>' + frows.join(' · ') + '</div><div>focused seed ' + (d.isHub ? 'yes' : 'no') + '</div>' + tfline)
+      showTooltip(e, '<div class="fw-semibold">' + esc(d.label) + '</div>' + annotationHtml(d) + '<div>' + frows.join(' · ') + '</div><div>focused seed ' + (d.isHub ? 'yes' : 'no') + '</div>' + tfline)
       return
     }
     const rows = ['kME ' + Number(d.kme ?? 0).toFixed(3), 'GS ' + Number(d.gs ?? 0).toFixed(3), 'degree ' + (displayDegree.value.get(d.id) ?? d.degree)]
@@ -491,7 +507,7 @@ onMounted(() => {
       const membership = d.tfInModule ? 'module member' : (d.tfInNetwork ? 'in network · other module' : 'upstream candidate · not in network')
       rows.push('TF · family ' + (d.tfFamily || 'n/a') + ' · ' + membership)
     }
-    showTooltip(e, '<div class="fw-semibold">' + esc(d.label) + '</div><div>' + rows.join(' · ') + '</div><div>hub ' + (d.isHubSci ? 'yes' : 'no') + ' · seed ' + (d.isHub ? 'yes' : 'no') + '</div>')
+    showTooltip(e, '<div class="fw-semibold">' + esc(d.label) + '</div>' + annotationHtml(d) + '<div>' + rows.join(' · ') + '</div><div>hub ' + (d.isHubSci ? 'yes' : 'no') + ' · seed ' + (d.isHub ? 'yes' : 'no') + '</div>')
   })
   cy.on('mouseout', 'node', hideTooltip)
   cy.on('mouseover', 'edge', (e: any) => {
@@ -532,7 +548,7 @@ watch(() => props.network, () => {
 })
 
 // visual-only changes: restyle in place, keep node positions (e.g. after expand)
-watch(() => [props.sizeBasis, props.nodeSizeMin, props.nodeSizeMax, props.edgeLowColor, props.edgeHighColor, props.edgeWidth, props.edgeColorBy, props.labelSize, props.labelMode, props.geneMap, props.colorMode, props.nodeLowColor, props.nodeHighColor, props.hubNodeColor, props.hubBorderColor, props.nodeBorderColor, props.nodeBorderWidth, props.tfBorderColor, props.tfBorderWidth], () => {
+watch(() => [props.sizeBasis, props.nodeSizeMin, props.nodeSizeMax, props.edgeLowColor, props.edgeHighColor, props.edgeWidth, props.edgeColorBy, props.labelSize, props.labelMode, props.geneMap, props.colorMode, props.nodeLowColor, props.nodeHighColor, props.hubNodeColor, props.hubBorderColor, props.nodeBorderColor, props.nodeBorderWidth, props.tfBorderColor, props.tfBorderWidth, props.annotations], () => {
   if (timer) clearTimeout(timer)
   timer = setTimeout(applyVisuals, 250)
 })
@@ -642,7 +658,7 @@ function contract() { radialScale(1 / 1.4) }
 
       <div v-if="hasTFNodes" class="d-flex align-items-center gap-2 mb-1">
         <span class="text-muted text-nowrap" style="width:42px">TF</span>
-        <span class="d-inline-block rounded-circle" :style="{ width: '12px', height: '12px', background: '#fff', border: '3px solid ' + (tfBorderColor || '#7c3aed') }"></span>
+        <span class="d-inline-block rounded-circle" :style="{ width: '12px', height: '12px', background: '#fff', border: (tfBorderWidth ?? 1.5) + 'px solid ' + (tfBorderColor || '#7c3aed') }"></span>
         <span>TF node border</span>
       </div>
       <div v-if="hasTFEdges" class="d-flex align-items-center gap-2 mb-1 flex-wrap">

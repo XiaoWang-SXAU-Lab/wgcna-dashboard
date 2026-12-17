@@ -70,6 +70,7 @@ func (h *ProjectHandler) Register(mux *http.ServeMux) {
 		"GET /api/projects/{id}/sample-info":               h.sampleInfo,
 		"GET /api/projects/{id}/plots/{kind}":              h.plotProject,
 		"GET /api/projects/{id}/annotation":                h.projectAnnotation,
+		"POST /api/projects/{id}/annotation/genes":         h.projectAnnotationGenes,
 		"GET /api/projects/{id}/enrich":                    h.projectEnrich,
 		"POST /api/projects/{id}/enrich/genes":             h.projectEnrichGenes,
 		"GET /api/projects/{id}/expression":                h.projectExpression,

@@ -80,6 +80,10 @@ export async function getAnnotation(id: string, module: string): Promise<Annotat
   return projectRequest<AnnotationRow[]>(`/${id}/annotation?module=${encodeURIComponent(module)}`)
 }
 
+export async function getAnnotationGenes(id: string, genes: string[]): Promise<AnnotationRow[]> {
+  return projectRequest<AnnotationRow[]>(`/${id}/annotation/genes`, 'POST', { genes })
+}
+
 export async function getEnrich(id: string, module: string, type: 'go' | 'kegg', fdr = 0.05, top = 0, maxCount = 500): Promise<EnrichResult[]> {
   return projectRequest<EnrichResult[]>(`/${id}/enrich?module=${encodeURIComponent(module)}&type=${type}&fdr=${fdr}&top=${top}&max_count=${maxCount}`)
 }

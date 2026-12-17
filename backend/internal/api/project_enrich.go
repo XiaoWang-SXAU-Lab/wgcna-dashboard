@@ -63,6 +63,55 @@ func (h *ProjectHandler) projectAnnotation(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, rows)
 }
 
+// projectAnnotationGenes returns annotation rows for an arbitrary gene set
+// (Focused features nodes / overlay TFs); unlike projectAnnotation it needs no
+// module assignment. Missing annotation entries come back with empty fields.
+func (h *ProjectHandler) projectAnnotationGenes(w http.ResponseWriter, r *http.Request) {
+	s := h.session(w, r)
+	if s == nil {
+		return
+	}
+	var q struct {
+		Genes []string `json:"genes"`
+	}
+	if !decodeProject(w, r, &q) {
+		return
+	}
+	genes := make([]string, 0, len(q.Genes))
+	seen := map[string]struct{}{}
+	for _, gene := range q.Genes {
+		gene = strings.TrimSpace(gene)
+		if gene == "" {
+			continue
+		}
+		if strings.ContainsAny(gene, "\r\n") {
+			http.Error(w, "gene IDs must not contain line breaks", http.StatusBadRequest)
+			return
+		}
+		if _, ok := seen[gene]; ok {
+			continue
+		}
+		seen[gene] = struct{}{}
+		genes = append(genes, gene)
+	}
+	if len(genes) == 0 || len(genes) > 10000 {
+		http.Error(w, "gene set must contain 1–10000 unique genes", http.StatusBadRequest)
+		return
+	}
+	dir, err := materializeEnrichDir(s)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer os.RemoveAll(dir)
+	rows, err := enrich.Annotate(dir, genes)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
 func (h *ProjectHandler) projectEnrich(w http.ResponseWriter, r *http.Request) {
 	s := h.session(w, r)
 	if s == nil {
