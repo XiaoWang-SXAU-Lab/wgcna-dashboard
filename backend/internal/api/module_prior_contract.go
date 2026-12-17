@@ -113,7 +113,7 @@ func applyModulePriorContract(resp *modulePriorResponse, opts modulePriorOptions
 		layer = "legacy"
 	}
 	switch layer {
-	case "default", "extended":
+	case "default", "extended", "plantregmap":
 	case "legacy":
 		if !opts.AllowLegacyPrior {
 			return errLegacyPriorUnsupported
@@ -129,6 +129,9 @@ func applyModulePriorContract(resp *modulePriorResponse, opts modulePriorOptions
 		if layer == "legacy" {
 			return fmt.Errorf("%w: extended prior layer requires the final relations database; a legacy raw pairs prior has no extended layer", errLegacyPriorUnsupported)
 		}
+		if layer == "plantregmap" {
+			return errors.New("PlantRegMap prior has no extended layer; extended is only available for the ReguTrace final relations database")
+		}
 		return fmt.Errorf("sidecar returned layer %q for an include_extended request; refusing to present default relations as extended", layer)
 	}
 	if !opts.IncludeExtended && layer == "extended" {
@@ -136,6 +139,24 @@ func applyModulePriorContract(resp *modulePriorResponse, opts modulePriorOptions
 	}
 	resp.PriorLayer = layer
 	resp.IncludeExtended = opts.IncludeExtended
+	if layer == "plantregmap" {
+		// An external PlantRegMap predicted TF-target prior is not a ReguTrace
+		// final relations layer. It carries rows, enrichment, module coverage
+		// and evidence-level TF-target edges for the hub overlay (no confidence
+		// label/stat_weight/calibrated fields); never let it claim the final-layer
+		// catalogue/excluded/layer-counts fields.
+		if resp.Layer == nil {
+			return errors.New("PlantRegMap prior response is missing its layer summary")
+		}
+		if !resp.EnrichmentAvailable {
+			return errors.New("PlantRegMap prior response must report enrichment_available=true")
+		}
+		resp.LayerCounts = nil
+		resp.Excluded = nil
+		resp.CatalogueAvailable = false
+		resp.CatalogueTFCount = 0
+		resp.Warnings = appendUniqueWarning(resp.Warnings, "PLANTREGMAP external prior: PlantRegMap predicted TF-target relations, not the ReguTrace final default layer. No confidence_label/stat_weight/motif thresholds; enrichment is exploratory against the network gene universe.")
+	}
 
 	if layer == "legacy" {
 		// A legacy raw-pairs prior has no final-layer metadata. Never let a
@@ -546,6 +567,9 @@ func modulePriorCLIArgs(db, targetPath, universePath, out string, opts modulePri
 // like a legacy/missing-relations database or an outdated sidecar.
 func modulePriorFailureMessage(output string, opts modulePriorOptions) string {
 	msg := strings.TrimSpace(output)
+	if strings.Contains(msg, "PlantRegMap prior has no extended layer") {
+		return msg
+	}
 	if !opts.AllowLegacyPrior {
 		lower := strings.ToLower(msg)
 		hint := false
@@ -556,7 +580,7 @@ func modulePriorFailureMessage(output string, opts modulePriorOptions) string {
 			}
 		}
 		if hint {
-			const guidance = "The default module prior needs the ReguTrace final tf_target_relations.db (default table tf_target_relations); raw background pairs DBs are not read by default. 默认 prior 需要 final tf_target_relations.db（默认表），不会读取 raw pairs 库。"
+			const guidance = "The default module prior needs a ReguTrace final tf_target_relations.db (default table tf_target_relations) or a PlantRegMap regulation_merged file imported via Data Import; raw background pairs DBs are not read by default. 默认 prior 需要 final tf_target_relations.db（默认表）或 PlantRegMap regulation_merged 文件；不会读取 raw pairs 库。"
 			if msg == "" {
 				msg = guidance
 			} else if !strings.Contains(msg, "tf_target_relations.db") {

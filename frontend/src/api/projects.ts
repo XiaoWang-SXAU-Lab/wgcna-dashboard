@@ -1,7 +1,7 @@
 import type { AnnotationRow, CandidateReportEnvelope, EnrichResult, ExpressionResult, HubPriorityEvidence, HubPriorityResult, SampleInfo } from './client'
 
-export type StepName = 'filter' | 'soft_threshold' | 'network' | 'module_trait' | 'module_detail' | 'hub' | 'rean' | 'hub_priority'
-export const steps: StepName[] = ['filter', 'soft_threshold', 'network', 'module_trait', 'module_detail', 'hub', 'rean', 'hub_priority']
+export type StepName = 'filter' | 'soft_threshold' | 'network' | 'module_trait' | 'module_detail' | 'hub' | 'rean' | 'hub_priority' | 'focused_features'
+export const steps: StepName[] = ['filter', 'soft_threshold', 'network', 'module_trait', 'module_detail', 'hub', 'rean', 'hub_priority', 'focused_features']
 export type Params = Record<StepName, Record<string, string | number | boolean | string[]>>
 export interface QuestionCard { question: string; hypothesis?: string; organism?: string; design?: string; limitations?: string }
 export interface ProjectState {
@@ -31,6 +31,7 @@ export function defaultParams(): Params {
     hub: { select_module: '', select_trait: '', kme_cutoff: 0.8, gs_cutoff: 0, weight_threshold: 0.02, power: 6, top_n_neighbors: 20, max_hubs: 30 },
     rean: { select_module: '', n_bootstraps: 100, seed: 42 },
     hub_priority: { select_module: '', n_bootstraps: 200, seed: 42, top_k: 10, resampling: 'iid', strata_column: '', design_confirmed: false, trait_source: 'none' },
+    focused_features: { genes: '', top_neighbors: 20, weight_threshold: 0.02, max_nodes: 400 },
   }
 }
 
@@ -81,6 +82,10 @@ export async function getAnnotation(id: string, module: string): Promise<Annotat
 
 export async function getEnrich(id: string, module: string, type: 'go' | 'kegg', fdr = 0.05, top = 0, maxCount = 500): Promise<EnrichResult[]> {
   return projectRequest<EnrichResult[]>(`/${id}/enrich?module=${encodeURIComponent(module)}&type=${type}&fdr=${fdr}&top=${top}&max_count=${maxCount}`)
+}
+
+export async function getEnrichGenes(id: string, genes: string[], type: 'go' | 'kegg', fdr = 0.05, top = 0, maxCount = 500): Promise<EnrichResult[]> {
+  return projectRequest<EnrichResult[]>(`/${id}/enrich/genes`, 'POST', { genes, type, fdr, top, max_count: maxCount })
 }
 
 export async function getExpression(id: string, genes: string[]): Promise<ExpressionResult> {

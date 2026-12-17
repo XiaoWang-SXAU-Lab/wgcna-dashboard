@@ -161,6 +161,14 @@ export interface NetNode {
   is_hub: boolean
   // Network seed (top max_hubs); the drawn network is built around these.
   is_seed?: boolean
+  // Hub overlay: this node is a TF from the imported TF-target prior.
+  is_tf?: boolean
+  // Focused-features network node (local subnetwork); do not show module kME/GS.
+  is_focused?: boolean
+  // Hub/focused TF-target overlay metadata (only set on TF nodes).
+  tf_family?: string
+  tf_in_network?: boolean
+  tf_in_module?: boolean
 }
 
 export interface NetEdge {
@@ -169,6 +177,49 @@ export interface NetEdge {
   weight: number
   // R-EAN edge_stability (absent when R-EAN has not run).
   stability?: number
+  // Hub TF-target overlay (optional): coexpression edges leave these undefined.
+  kind?: 'coexpression' | 'tf_target' | string
+  confidence_label?: string
+  evidence_type?: string
+  stat_weight?: number
+  motif_id?: string
+  motif_name?: string
+  n_sites?: number
+  best_p?: number | null
+  evidence_level?: string
+}
+
+export interface FocusedFeatureNode {
+  id: string
+  color: string
+  degree: number
+  extracted_tom_strength: number
+  is_seed: boolean
+  is_focused: boolean
+}
+
+export interface FocusedFeatureResult {
+  input_genes: string[]
+  matched_genes: string[]
+  excluded_genes: string[]
+  warnings: string[]
+  modules: string[]
+  cross_module: boolean
+  network: { nodes: FocusedFeatureNode[]; edges: NetEdge[] }
+  network_type: string
+  power: number
+  tom_type: string
+  tom_denom: string
+  weight_threshold: number
+  top_neighbors: number
+  max_nodes: number
+  candidate_pool_size: number
+  matched_count: number
+  excluded_count: number
+  tom_scope: string
+  method_version: string
+  n_nodes: number
+  n_edges: number
 }
 
 export interface NetworkResult {
@@ -1576,6 +1627,20 @@ export async function getTfTargetUpstream(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ genes, module, include_extended: !!opts.includeExtended }),
+  })
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}
+
+export async function getTfTargetGeneSet(
+  id: string,
+  genes: string[],
+  opts: { includeExtended?: boolean } = {},
+): Promise<ModulePriorAnalysis> {
+  const res = await fetch(`${BASE}/projects/${id}/tf-target/genes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ genes, include_extended: !!opts.includeExtended }),
   })
   if (!res.ok) throw new Error(await res.text())
   return res.json()

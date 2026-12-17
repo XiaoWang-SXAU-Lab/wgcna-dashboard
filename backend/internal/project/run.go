@@ -19,14 +19,16 @@ import (
 var dependencies = map[string][]string{
 	"filter": {}, "soft_threshold": {"filter"}, "network": {"filter", "soft_threshold"},
 	"module_trait": {"filter", "network"}, "module_detail": {"filter", "network", "module_trait"}, "hub": {"filter", "network", "module_trait"},
-	"rean":         {"filter", "network", "module_trait", "hub"},
-	"hub_priority": {"filter", "network"},
+	"rean":             {"filter", "network", "module_trait", "hub"},
+	"hub_priority":     {"filter", "network"},
+	"focused_features": {"filter", "network"},
 }
 var outputNames = map[string]string{
 	"filter": "step1_filter.json", "soft_threshold": "step2_sft.json", "network": "step3_modules.json",
 	"module_trait": "step4_mtrait.json", "module_detail": "step5_detail.json", "hub": "step6_hub.json",
-	"rean":         "step7_rean.json",
-	"hub_priority": "step8_hub_priority.json",
+	"rean":             "step7_rean.json",
+	"hub_priority":     "step8_hub_priority.json",
+	"focused_features": "step9_focused_features.json",
 }
 
 // IsStep reports whether name is a recognized project execution step. The
@@ -41,6 +43,26 @@ func IsStep(name string) bool {
 // 0–1 fraction; a saved percentage such as 50 would disable low-expression
 // filtering instead of filtering at 50%.
 func validateStepDraft(name string, raw json.RawMessage) error {
+	if name == "focused_features" {
+		var params struct {
+			Genes        string `json:"genes"`
+			MaxNodes     *int   `json:"max_nodes"`
+			TopNeighbors *int   `json:"top_neighbors"`
+		}
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return err
+		}
+		if strings.TrimSpace(params.Genes) == "" {
+			return fmt.Errorf("focused_features.genes is required: enter one or more gene IDs")
+		}
+		if params.MaxNodes != nil && (*params.MaxNodes < 1 || *params.MaxNodes > 2000) {
+			return fmt.Errorf("focused_features.max_nodes must be between 1 and 2000")
+		}
+		if params.TopNeighbors != nil && (*params.TopNeighbors < 1 || *params.TopNeighbors > 200) {
+			return fmt.Errorf("focused_features.top_neighbors must be between 1 and 200")
+		}
+		return nil
+	}
 	if name != "filter" {
 		return nil
 	}
@@ -80,7 +102,7 @@ func (p *Project) Validity(engine string) map[string]string {
 
 func (p *Project) validity(engine string) map[string]string {
 	reasons := map[string]string{}
-	for _, name := range []string{"filter", "soft_threshold", "network", "hub_priority", "module_trait", "module_detail", "hub", "rean"} {
+	for _, name := range []string{"filter", "soft_threshold", "network", "hub_priority", "module_trait", "module_detail", "hub", "rean", "focused_features"} {
 		reasons[name] = p.checkStep(name, engine, reasons)
 	}
 	return reasons

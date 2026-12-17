@@ -395,3 +395,59 @@ the follow-up commit; details and residual nits are in
   real tables.
 - `pnpm exec vue-tsc -b` PASS; `pnpm exec vite build` PASS (existing chunk-size
   warning only); `node --test src/utils/regulatoryGraph.test.ts` 9/9 PASS.
+
+## PlantRegMap external prior (2026-12-17)
+
+Data Import's optional tf_target input now also accepts a PlantRegMap **regulation_merged** download
+directly, so a user who already has PlantRegMap predictions does not have to run ReguTrace.
+
+- **Input**: headerless 5-column TSV — tf_id, literal regulates, target_id, species, evidence
+  (evidence is comma-separated tags such as motif, motif_CE, FunTFBS; .txt.gz supported via the
+  Data Import file control). Uploaded via POST /api/projects/{id}/inputs/tf_target; the Go handler sniffs
+  the first non-empty line and calls the bundled regutrace import-plantregmap --input FILE --out DB.
+  Other ReguTrace TSV/CSV and final .db inputs keep the existing path.
+- **Storage**: SQLite plantregmap_pairs(tf_id, target_id, evidence) (PK tf_id+target_id, evidence tags
+  normalized/sorted) + meta (schema_version=regutrace-plantregmap-prior-v1, format plantregmap-prior,
+  source PlantRegMap, species, evidence_types, n_pairs/n_tfs/n_targets, input_sha256, imported_at,
+  tool_version). Duplicate pairs merge their evidence tags; all rows must have 5 tab-separated columns,
+  one species, and the literal regulates in column 2. validate-db recognizes and re-checks this schema
+  (counts/type/integrity/duplicate checks).
+- **Module query**: module-prior returns prior_layer: "plantregmap" (include_extended:false). Rows:
+  module_targets, background_targets (K inside the network universe), expected_targets, fold_enrichment,
+  enrichment_p (one-sided Fisher), FDR (BH across all TFs with K>0), evidence_levels = PlantRegMap
+  evidence tags, tf_in_network. The universe is the current **network gene universe** (N=18,000 in the
+  QA module) because PlantRegMap provides no scanned-promoter table; this is stated in a warning.
+  Returned module_coverage is the fraction of module genes with >=1 PlantRegMap pair. There are **no**
+  confidence_label/stat_weight/motif threshold/n_sites/target_fraction values. Since the hub-overlay
+  round the response also carries capped evidence-level module edges (evidence_level; ≤50,000,
+  edges_truncated warning) used only by the hub TF→target overlay; RegulatoryGraph stays hidden
+  for this layer. --include-extended is rejected (400; only the ReguTrace final relations DB has
+  extended). --require-relations accepts this marked prior and still rejects an unmarked legacy raw
+  pairs DB. An explicit warning states this is an external predicted prior, not the ReguTrace final
+  default layer.
+- **Backend contract**: applyModulePriorContract has a plantregmap branch: requires layer summary and
+  enrichment_available=true; keeps evidence-level PlantRegMap edges (hub overlay only) but clears layer_counts/excluded/catalogue fields and never runs the
+  final-layer validator or edge-coverage derivation; adds a PLANTREGMAP external prior warning.
+  Legacy still rejects by default. modulePriorFailureMessage mentions the PlantRegMap Data Import
+  alternative; the include-extended error is passed through without misleading legacy guidance.
+- **UI**: Data Import label/accept accept .txt/.txt.gz (gz allowed for tf_target), helper text explains
+  both sources. Module Explorer adds a PLANTREGMAP banner (counts/rules/limits), conditional evidence
+  labels and wording (evidence types, universe, no scanned-promoter claim), hides mapping/PWM filters
+  and the extended checkbox for this layer, and shows a clear "no RegulatoryGraph for this prior"
+  message. Only enriched: FDR<=0.05 and fold>1 remains default-checked and works on the FDR.
+- **Verified 2026-12-17 (real file)**: regulation_merged_Bna.txt 139,007,817 B, sha256
+  95a6b0b9...f8651, 2,190,629 rows, 588 TFs, 100,004 targets, Brassica napus, evidence tokens
+  FunTFBS/motif/motif_CE. Import 5.31 s -> 287,346,688 B DB; validate-db PASS. Bna-Test blue module
+  (2,421 genes, universe 18,000): prior_layer plantregmap, 588 rows, tested_tfs 588, coverage
+  2,398/2,421 (99.05%), default-enriched filter 27 rows; e.g. BnaC06g33880D 251 module targets,
+  fold 1.47, FDR 2.56e-8. The uploaded DB sha in the project was 8745787e...a76. Data Import UI
+  upload (Playwright setInputFiles) 200; Module Explorer screenshot shows the PLANTREGMAP banner;
+  console errors []. Evidence: sync runs/macos-arm64/plantregmap-prior-2026-12-17/.
+- Tests: Rust workspace 175 passed (new import_plantregmap_prior_and_query covers import/validate/
+  module-prior/--include-extended/malformed input); Go go test ./internal/... and go vet pass
+  (TestModulePriorPlantRegMapLayer, TestLooksLikePlantRegMapFile); vue-tsc/vite pass.
+
+
+## Hub TF→target overlay round (2026-12-17, later)
+
+For the Intra-module hub overlay, `run_plantregmap` now also returns capped evidence-level module edges (`edges`: tf_id, target_id, evidence_level, mapping_status, n_sites:0; ordered tf_id,target_id; EDGE_LIMIT 50,000; `edges_truncated` true + warning when more). The Go plantregmap branch keeps those edges (still clears layer_counts/excluded/catalogue and does not run final-layer validation); the prior tab still hides RegulatoryGraph for plantregmap (`priorEdgesAvailable` excludes it). The hub overlay colours PlantRegMap edges by primary evidence type (FunTFBS > motif_CE > motif) instead of confidence_label, and leaves width uniform. ReguTrace overlay continues to use confidence_label + stat_weight. See sync `docs/HANDOFF-2026-12-17-HUB-FOCUSED.md` and evidence `runs/macos-arm64/hub-focused-features-2026-12-17/`.

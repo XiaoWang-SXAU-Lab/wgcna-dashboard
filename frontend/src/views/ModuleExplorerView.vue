@@ -2,9 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import type { EChartsOption } from 'echarts'
 import { useProjectStore } from '../stores/project'
-import type { AnnotationRow, DetailResult, EnrichResult, ExpressionResult, HubPriorityResult, HubResult, MtaitResult, ModulesResult, NetEdge, NetworkResult, ReanResult, SampleInfo, TfTargetUpstreamRow } from '../api/client'
-import { getTfTargetUpstream } from '../api/client'
-import { getAnnotation, getEnrich, getExpression, getSampleInfo, projectOutputUrl } from '../api/projects'
+import type { AnnotationRow, DetailResult, EnrichResult, ExpressionResult, FocusedFeatureResult, HubPriorityResult, HubResult, ModulePriorAnalysis, MtaitResult, ModulesResult, NetEdge, NetNode, NetworkResult, ReanResult, SampleInfo, TfTargetUpstreamRow } from '../api/client'
+import { getTfTargetGeneSet, getTfTargetUpstream } from '../api/client'
+import { getAnnotation, getEnrich, getEnrichGenes, getExpression, getSampleInfo, projectOutputUrl } from '../api/projects'
 import { locale } from '../utils/i18n'
 import { moduleColor } from '../utils/colors'
 import GsMmScatter from '../components/GsMmScatter.vue'
@@ -16,11 +16,12 @@ import HubPriorityPlainSummary from '../components/HubPriorityPlainSummary.vue'
 import SidebarDrawer from '../components/SidebarDrawer.vue'
 import PlotDownloadWidget from '../components/PlotDownloadWidget.vue'
 import ResizableChart from '../components/ResizableChart.vue'
+import HelpTip from '../components/HelpTip.vue'
 import type { NetLayout, SizeBasis, LabelMode, NodeColorMode } from '../components/NetworkGraph.vue'
 import { makePoints, optionFromPoints } from '../utils/enrichmentChart'
 import { hclustAverage } from '../utils/hclust'
 
-type Tab = 'detail' | 'network' | 'priority' | 'annotation' | 'go' | 'kegg' | 'prior'
+type Tab = 'detail' | 'network' | 'priority' | 'annotation' | 'go' | 'kegg' | 'focused' | 'prior'
 
 const store = useProjectStore()
 const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
@@ -58,7 +59,8 @@ const invalidReasons = computed(() => {
 // The hub step itself may be stale (engine/params/draft changed) even when its
 // upstream is valid. Use the unified currentResult selector, which also covers
 // local (unflushed) draft changes, not just backend validity.
-const hubStale = computed(() => !!hub.value && !store.currentResult('hub'))
+const hubModuleMismatch = computed(() => !!hub.value && !!selectedModuleId.value && hub.value.module !== selectedModuleId.value)
+const hubStale = computed(() => !!hub.value && (!store.currentResult('hub') || hubModuleMismatch.value))
 
 // --- network visualization params (local, no backend) ---
 const layout = ref<NetLayout>('fcose')
@@ -72,13 +74,30 @@ const edgeHighColor = ref('#e11d48')
 const edgeWidth = ref(6)
 const labelSize = ref(10)
 const labelMode = ref<LabelMode>('hub')
-const colorMode = ref<NodeColorMode>('kme')
+const colorMode = ref<NodeColorMode>('hub')
 const nodeLowColor = ref('#dbeafe')
 const nodeHighColor = ref('#1d4ed8')
 const hubNodeColor = ref('#e11d48')
 const hubBorderColor = ref('#0f172a')
 const nodeBorderColor = ref('#ffffff')
 const nodeBorderWidth = ref(1.5)
+const tfBorderColor = ref('#7c3aed')
+const tfBorderWidth = ref(4)
+
+// Module Explorer -> Intra-module: optional TF-target overlay from the imported
+// tf_target prior (same module query as the candidate-TF tab; only the edges
+// whose target is in the currently displayed coexpression network are drawn).
+const tfOverlayAvailable = computed(() => !!store.current?.state.inputs?.tf_target?.sha256)
+const tfOverlayEnabled = ref(true)
+const tfOverlayLayer = ref<'default' | 'extended'>('default')
+const tfOverlayConfidence = ref<'all' | 'high' | 'medium'>('all')
+// Candidate = upstream TFs for this module (may not be coexpression members).
+// network = TFs present in any network module; module = only this coexpression module.
+const tfOverlayScope = ref<'candidate' | 'network' | 'module'>('candidate')
+const tfOverlayAnalysis = ref<ModulePriorAnalysis | null>(null)
+const tfOverlayLoading = ref(false)
+const tfOverlayError = ref('')
+let tfOverlayRequest = 0
 
 // If the loaded result lacks a metric (old result), fall the selected size/color
 // basis back to kME instead of mapping unknown to zero.
@@ -277,6 +296,12 @@ const goOntology = ref<'ALL' | 'MF' | 'BP' | 'CC'>('ALL')
 const showExportEnrich = ref(false)
 const enrichType = computed<'go' | 'kegg'>(() => (tab.value === 'kegg' ? 'kegg' : 'go'))
 const selectedModuleId = computed(() => store.draft.module_detail.select_module as string)
+const tfOverlayScopeLabel = computed(() => tfOverlayScope.value === 'candidate'
+  ? text('候选上游 TF', 'candidate upstream TFs')
+  : tfOverlayScope.value === 'network' ? text('网络内 TF', 'TFs in network') : text('仅本模块 TF', 'in-module TFs only'))
+const hubStaleMessage = computed(() => hubModuleMismatch.value
+  ? text(`Module 选择已变（当前 hub: ${hub.value?.module || ''}）；请点击 Run hub 重新运行。`, `Module selection changed (current hub: ${hub.value?.module || ''}); click Run hub.`)
+  : text('Hub 参数或引擎已变，请重新运行 hub。', 'Hub parameters or engine changed; run hub again.'))
 
 const priorAnalysis = ref<import('../api/client').ModulePriorAnalysis | null>(null)
 const priorSignificantOnly = ref(true)
@@ -303,6 +328,282 @@ const priorModuleGenes = computed(() => {
 })
 const priorChecksum = computed(() => store.current?.state.inputs?.tf_target?.sha256 ?? '')
 let priorRequest = 0
+
+const hubModule = computed(() => hub.value?.module ?? '')
+const tfOverlayGenes = computed(() => {
+  const net = network.value
+  if (!net || !hubModule.value) return []
+  return net.genes.filter((g, i) => net.colors[i] === hubModule.value)
+})
+async function loadTfOverlay() {
+  const request = ++tfOverlayRequest
+  tfOverlayError.value = ''
+  const moduleId = hubModule.value
+  if (tab.value !== 'network' || !tfOverlayEnabled.value || !tfOverlayAvailable.value || !moduleId || !store.id || !store.currentResult('network') || !store.currentResult('hub') || hubModuleMismatch.value) {
+    tfOverlayAnalysis.value = null
+    tfOverlayLoading.value = false
+    return
+  }
+  tfOverlayLoading.value = true
+  try {
+    const result = await getTfTargetUpstream(store.id, [...tfOverlayGenes.value], moduleId, {
+      includeExtended: tfOverlayLayer.value === 'extended',
+    })
+    if (request === tfOverlayRequest) tfOverlayAnalysis.value = result
+  } catch (e) {
+    if (request === tfOverlayRequest) {
+      if (tfOverlayLayer.value === 'extended' && String(e).includes('PlantRegMap prior has no extended layer')) {
+        tfOverlayLayer.value = 'default'
+        return
+      }
+      tfOverlayAnalysis.value = null
+      tfOverlayError.value = String(e)
+    }
+  } finally {
+    if (request === tfOverlayRequest) tfOverlayLoading.value = false
+  }
+}
+watch([tab, hubModule, tfOverlayGenes, () => store.id, priorChecksum, tfOverlayEnabled, tfOverlayLayer, () => store.currentResult('network'), () => store.currentResult('hub'), hubModuleMismatch], () => {
+  void loadTfOverlay()
+})
+
+// --- Focused features (gene / gene set -> local coexpression subnetwork) ---
+const focusedResult = computed(() => store.results.focused_features as FocusedFeatureResult | undefined)
+const focusedCurrent = computed(() => store.currentResult('focused_features'))
+const focusedStale = computed(() => !!focusedResult.value && !focusedCurrent.value)
+const focusedGenesText = computed({
+  get: () => String(store.draft.focused_features.genes ?? ''),
+  set: (v: string) => { store.draft.focused_features.genes = v },
+})
+const focusedTopNeighbors = computed<number>({
+  get: () => Number(store.draft.focused_features.top_neighbors ?? 20),
+  set: (v: number) => { store.draft.focused_features.top_neighbors = v },
+})
+const focusedWeightThreshold = computed<number>({
+  get: () => Number(store.draft.focused_features.weight_threshold ?? 0.02),
+  set: (v: number) => { store.draft.focused_features.weight_threshold = v },
+})
+const focusedMaxNodes = computed<number>({
+  get: () => Number(store.draft.focused_features.max_nodes ?? 400),
+  set: (v: number) => { store.draft.focused_features.max_nodes = v },
+})
+const focusedCanRun = computed(() => !!focusedGenesText.value.trim() && store.current?.validity.filter === '' && store.current?.validity.network === '' && !store.busy)
+const focusedSizeBasis = ref<SizeBasis>('degree')
+const focusedLabelMode = ref<LabelMode>('hub')
+const focusedSelected = ref<{ kind: 'node' | 'edge'; data: Record<string, any> } | null>(null)
+const focusedEnrichType = ref<'go' | 'kegg'>('go')
+const focusedEnrichResults = ref<EnrichResult[]>([])
+const focusedEnrichLoading = ref(false)
+const focusedGoOntology = ref<'ALL' | 'MF' | 'BP' | 'CC'>('ALL')
+let focusedEnrichRequest = 0
+const focusedEnrichLoaded = ref(false)
+const focusedNetwork = computed<NetworkResult | undefined>(() => {
+  const r = focusedResult.value
+  if (!r) return undefined
+  return {
+    nodes: r.network.nodes.map((n: any) => ({
+      id: n.id, color: n.color, kme: 0, gs: 0, degree: n.degree,
+      extracted_tom_strength: n.extracted_tom_strength, module_kwithin: 0,
+      is_hub: false, is_seed: n.is_seed, is_focused: true,
+    } as NetNode)),
+    edges: r.network.edges,
+  }
+})
+const focusedTfOverlayAnalysis = ref<ModulePriorAnalysis | null>(null)
+const focusedTfOverlayLoading = ref(false)
+const focusedTfOverlayError = ref('')
+let focusedTfOverlayRequest = 0
+// Target scope for the focused TF-target query: whole focused network, or only
+// the matched input gene set. No phenotype/trait is involved in either case.
+const focusedTfOverlayTargetScope = ref<'network' | 'matched'>('network')
+const focusedTfOverlayTargetGenes = computed(() => {
+  const r = focusedResult.value
+  if (!r) return []
+  if (focusedTfOverlayTargetScope.value === 'matched') return [...r.matched_genes]
+  return r.network.nodes.map((n) => n.id)
+})
+const focusedTfOverlayIsPlantRegmap = computed(() => focusedTfOverlayAnalysis.value?.prior_layer === 'plantregmap')
+const focusedTfOverlayEdges = computed(() => {
+  const a = focusedTfOverlayAnalysis.value
+  const net = focusedNetwork.value
+  if (!a || !net || !tfOverlayEnabled.value) return []
+  const visible = new Set(net.nodes.map((n) => n.id))
+  const edges = Array.isArray(a.edges) ? a.edges : []
+  return edges.filter((e) => visible.has(e.target_id) && (focusedTfOverlayIsPlantRegmap.value || tfOverlayConfidence.value === 'all' || e.confidence_label === tfOverlayConfidence.value))
+})
+const focusedTfOverlayStats = computed(() => ({
+  edges: focusedTfOverlayEdges.value.length,
+  tfs: new Set(focusedTfOverlayEdges.value.map((e) => e.tf_id)).size,
+}))
+const focusedTfOverlayHasEdges = computed(() => Array.isArray(focusedTfOverlayAnalysis.value?.edges) && (focusedTfOverlayAnalysis.value?.edges?.length ?? 0) > 0)
+const focusedTfOverlayTargetScopeLabel = computed(() => focusedTfOverlayTargetScope.value === 'matched' ? text('输入基因集', 'input gene set') : text('整个聚焦网络', 'focused network'))
+const focusedTfOverlayNetwork = computed<NetworkResult | null>(() => {
+  const net = focusedNetwork.value
+  if (!net || !tfOverlayEnabled.value) return null
+  const tfEdges = focusedTfOverlayEdges.value
+  if (!tfEdges.length) return null
+  const tfIds = new Set(tfEdges.map((e) => e.tf_id))
+  const rows = new Map((focusedTfOverlayAnalysis.value?.rows ?? []).map((r) => [r.tf_id, r]))
+  const colorMap = geneColorByName.value
+  const existing = new Map(net.nodes.map((n) => [n.id, n]))
+  const extra: NetNode[] = []
+  for (const id of tfIds) {
+    if (existing.has(id)) continue
+    const row = rows.get(id)
+    extra.push({
+      id, color: colorMap.get(id) || 'grey', kme: 0, gs: 0, degree: 0, extracted_tom_strength: 0,
+      module_kwithin: 0, is_hub: false, is_seed: false, is_focused: false, is_tf: true,
+      tf_family: row?.family || '', tf_in_network: colorMap.has(id), tf_in_module: false,
+    })
+  }
+  const nodes = net.nodes.map((n) => (tfIds.has(n.id) ? { ...n, is_tf: true, tf_family: rows.get(n.id)?.family || '', tf_in_network: colorMap.has(n.id) } : n)).concat(extra)
+  const isPlant = focusedTfOverlayIsPlantRegmap.value
+  const tfNetEdges: NetEdge[] = tfEdges.map((e) => ({
+    source: e.tf_id, target: e.target_id, weight: e.stat_weight ?? (isPlant ? 1 : 0), kind: 'tf_target',
+    confidence_label: isPlant ? '' : e.confidence_label, stat_weight: e.stat_weight ?? (isPlant ? 1 : 0),
+    evidence_type: isPlant ? primaryPlantRegMapEvidence(e.evidence_level) : undefined,
+    motif_id: e.motif_id, motif_name: e.motif_name, n_sites: e.n_sites ?? undefined,
+    best_p: e.best_p ?? null, evidence_level: e.evidence_level,
+  }))
+  return { nodes, edges: [...net.edges, ...tfNetEdges] }
+})
+async function loadFocusedTfOverlay() {
+  const request = ++focusedTfOverlayRequest
+  focusedTfOverlayError.value = ''
+  const genes = focusedTfOverlayTargetGenes.value
+  if (tab.value !== 'focused' || !tfOverlayEnabled.value || !tfOverlayAvailable.value || !genes.length || !store.id || !focusedResult.value || !store.currentResult('focused_features') || store.current?.validity.network !== '') {
+    focusedTfOverlayAnalysis.value = null
+    focusedTfOverlayLoading.value = false
+    return
+  }
+  focusedTfOverlayLoading.value = true
+  try {
+    const result = await getTfTargetGeneSet(store.id, genes, { includeExtended: tfOverlayLayer.value === 'extended' })
+    if (request === focusedTfOverlayRequest) focusedTfOverlayAnalysis.value = result
+  } catch (e) {
+    if (request === focusedTfOverlayRequest) {
+      if (tfOverlayLayer.value === 'extended' && String(e).includes('PlantRegMap prior has no extended layer')) {
+        tfOverlayLayer.value = 'default'
+        return
+      }
+      focusedTfOverlayAnalysis.value = null
+      focusedTfOverlayError.value = String(e)
+    }
+  } finally {
+    if (request === focusedTfOverlayRequest) focusedTfOverlayLoading.value = false
+  }
+}
+watch([tab, focusedResult, focusedTfOverlayTargetGenes, () => store.id, priorChecksum, tfOverlayEnabled, tfOverlayLayer, () => store.currentResult('focused_features'), () => store.current?.validity.network], () => {
+  void loadFocusedTfOverlay()
+})
+const focusedNodeRows = computed(() => (focusedResult.value?.network.nodes ?? []).map((n) => ({
+  gene: n.id, module: n.color, role: n.is_seed ? text('输入基因', 'input') : text('邻居', 'neighbor'),
+  degree: n.degree, tom_strength: Number(n.extracted_tom_strength ?? 0).toFixed(3),
+})))
+const focusedEdgeRows = computed(() => [...(focusedResult.value?.network.edges ?? [])]
+  .sort((a, b) => b.weight - a.weight)
+  .map((e) => ({ source: e.source, target: e.target, weight: Number(e.weight).toFixed(4) })))
+const focusedGeneMap = computed<Record<string, string>>(() => {
+  const m: Record<string, string> = {}
+  for (const n of focusedResult.value?.network.nodes ?? []) m[n.id] = geneMap.value[n.id] || n.id
+  return m
+})
+const focusedFilteredEnrich = computed(() => {
+  if (focusedEnrichType.value !== 'go' || focusedGoOntology.value === 'ALL') return focusedEnrichResults.value
+  return focusedEnrichResults.value.filter((r) => r.ontology === focusedGoOntology.value)
+})
+const focusedEnrichOption = computed(() => optionFromPoints(makePoints(focusedFilteredEnrich.value, focusedEnrichType.value.toUpperCase() as 'GO' | 'KEGG'), focusedEnrichType.value.toUpperCase() + ' ' + text('富集', 'Enrichment'), '460px'))
+const focusedEnrichRows = computed(() => focusedFilteredEnrich.value.map((r) => ({
+  id: r.id, description: r.description, gene_ratio: r.gene_ratio, bg_ratio: r.bg_ratio,
+  p_adjust: r['p.adjust'].toExponential(2), count: r.count,
+})))
+function onFocusedSelect(payload: { kind: 'node' | 'edge'; data: Record<string, any> }) { focusedSelected.value = payload }
+function onFocusedEnrichRowClick(row: Record<string, any>) {
+  const r = focusedFilteredEnrich.value.find((x) => x.id === row.id)
+  if (r) selectTerm(r.id, r.description, r.gene_id, focusedEnrichType.value.toUpperCase())
+}
+async function loadFocusedEnrich() {
+  const genes = focusedResult.value?.matched_genes ?? []
+  if (!store.id || !genes.length) return
+  const request = ++focusedEnrichRequest
+  focusedEnrichLoading.value = true
+  try {
+    const rows = await getEnrichGenes(store.id, genes, focusedEnrichType.value, enrichFdr.value, enrichTop.value, maxCountOn.value ? 500 : 0)
+    if (request === focusedEnrichRequest) { focusedEnrichResults.value = rows; focusedEnrichLoaded.value = true }
+  } catch (e) {
+    if (request === focusedEnrichRequest) { focusedEnrichResults.value = []; focusedEnrichLoaded.value = true; store.error = String(e) }
+  } finally {
+    if (request === focusedEnrichRequest) focusedEnrichLoading.value = false
+  }
+}
+watch(focusedResult, () => { focusedEnrichResults.value = []; focusedEnrichRequest++; focusedEnrichLoaded.value = false; selectedTerm.value = null; termExpr.value = null })
+watch(focusedEnrichType, () => { focusedEnrichResults.value = []; focusedEnrichLoaded.value = false })
+
+
+const tfOverlayIsPlantRegmap = computed(() => tfOverlayAnalysis.value?.prior_layer === 'plantregmap')
+function primaryPlantRegMapEvidence(raw?: string): string {
+  const s = String(raw || '')
+  if (s.includes('FunTFBS')) return 'FunTFBS'
+  if (s.includes('motif_CE')) return 'motif_CE'
+  if (s.includes('motif')) return 'motif'
+  return ''
+}
+function tfInOverlayScope(tfId: string): boolean {
+  if (tfOverlayScope.value === 'candidate') return true
+  const color = geneColorByName.value.get(tfId)
+  if (tfOverlayScope.value === 'network') return color !== undefined
+  return color === hubModule.value
+}
+const tfOverlayEdges = computed(() => {
+  const a = tfOverlayAnalysis.value
+  const net = displayNetwork.value
+  if (!a || !net || !tfOverlayEnabled.value) return []
+  const edges = Array.isArray(a.edges) ? a.edges : []
+  const visible = new Set(net.nodes.map((n) => n.id))
+  return edges.filter((e) => visible.has(e.target_id) && tfInOverlayScope(e.tf_id) && (tfOverlayIsPlantRegmap.value || tfOverlayConfidence.value === 'all' || e.confidence_label === tfOverlayConfidence.value))
+})
+const tfOverlayStats = computed(() => ({
+  edges: tfOverlayEdges.value.length,
+  tfs: new Set(tfOverlayEdges.value.map((e) => e.tf_id)).size,
+}))
+const tfOverlayHasEdges = computed(() => Array.isArray(tfOverlayAnalysis.value?.edges) && (tfOverlayAnalysis.value?.edges?.length ?? 0) > 0)
+const tfOverlayNetwork = computed<NetworkResult | null>(() => {
+  const net = displayNetwork.value
+  if (!net || !tfOverlayEnabled.value) return null
+  const tfEdges = tfOverlayEdges.value
+  if (!tfEdges.length) return null
+  const tfIds = new Set(tfEdges.map((e) => e.tf_id))
+  const rows = new Map((tfOverlayAnalysis.value?.rows ?? []).map((r) => [r.tf_id, r]))
+  const existing = new Map(net.nodes.map((n) => [n.id, n]))
+  const colorMap = geneColorByName.value
+  const membership = (id: string) => ({ tf_in_network: colorMap.has(id), tf_in_module: colorMap.get(id) === hubModule.value })
+  const extra: NetNode[] = []
+  for (const id of tfIds) {
+    if (existing.has(id)) continue
+    const row = rows.get(id)
+    extra.push({
+      id, color: colorMap.get(id) || 'grey', kme: row?.module_correlation ?? 0, gs: 0,
+      degree: 0, extracted_tom_strength: 0, module_kwithin: 0, is_hub: false, is_seed: false, is_tf: true,
+      tf_family: row?.family || '', ...membership(id),
+    })
+  }
+  const nodes = net.nodes.map((n) => (tfIds.has(n.id) ? { ...n, is_tf: true, tf_family: rows.get(n.id)?.family || '', ...membership(n.id) } : n)).concat(extra)
+  const isPlant = tfOverlayIsPlantRegmap.value
+  const tfNetEdges: NetEdge[] = tfEdges.map((e) => ({
+    source: e.tf_id, target: e.target_id, weight: e.stat_weight ?? (isPlant ? 1 : 0), kind: 'tf_target',
+    confidence_label: isPlant ? '' : e.confidence_label, stat_weight: e.stat_weight ?? (isPlant ? 1 : 0),
+    evidence_type: isPlant ? primaryPlantRegMapEvidence(e.evidence_level) : undefined,
+    motif_id: e.motif_id, motif_name: e.motif_name, n_sites: e.n_sites ?? undefined,
+    best_p: e.best_p ?? null, evidence_level: e.evidence_level,
+  }))
+  return { nodes, edges: [...net.edges, ...tfNetEdges] }
+})
+const geneColorByName = computed(() => {
+  const m = new Map<string, string>()
+  const n = network.value
+  if (n) for (let i = 0; i < n.genes.length; i++) m.set(n.genes[i], n.colors[i] || 'grey')
+  return m
+})
 
 function priorMappingLabel(status: string): string {
   return ({
@@ -347,6 +648,7 @@ function priorCoveragePct(cov: { fraction: number; partial?: boolean }): string 
 const priorActiveLayer = computed(() => priorAnalysis.value?.prior_layer ?? '')
 const priorActiveLayerIsDefault = computed(() => priorActiveLayer.value === 'default')
 const priorActiveLayerIsExtended = computed(() => priorActiveLayer.value === 'extended')
+const priorActiveLayerIsPlantRegmap = computed(() => priorActiveLayer.value === 'plantregmap')
 const priorLayer = computed(() => priorAnalysis.value?.layer ?? null)
 const priorDefaultCounts = computed(() => priorAnalysis.value?.layer_counts?.default ?? null)
 const priorExtendedCounts = computed(() => priorAnalysis.value?.layer_counts?.extended ?? null)
@@ -379,7 +681,7 @@ const priorExcludedEntries = computed(() => {
     return { key, count: Number(excluded[key]) || 0, label: locale.value === 'zh' ? label.zh : label.en, title: label.en }
   })
 })
-const priorEdgesAvailable = computed(() => !!priorAnalysis.value && Array.isArray(priorAnalysis.value.edges))
+const priorEdgesAvailable = computed(() => !!priorAnalysis.value && Array.isArray(priorAnalysis.value.edges) && !priorActiveLayerIsPlantRegmap.value)
 const priorVisibleTfIds = computed(() => [...new Set(priorDisplayRows.value.map(r => r.tf_id))])
 const priorTfTargetCounts = computed<Record<string, number>>(() => {
   const counts: Record<string, number> = {}
@@ -412,7 +714,8 @@ const priorDisplayRows = computed(() => priorRows.value.filter(priorRowPassesFil
     enrichment_p: r.enrichment_p == null ? '—' : r.enrichment_p.toExponential(2),
     fold_enrichment: r.fold_enrichment == null ? '—' : Number(r.fold_enrichment.toFixed(2)),
     expected_targets: r.expected_targets == null ? '—' : Number(r.expected_targets.toFixed(2)),
-    mapping: statuses.map(priorMappingLabel).join(' / ') || text('未知（旧库）', 'Unknown (legacy)'),
+    mapping: statuses.map(priorMappingLabel).join(' / ') || (priorActiveLayerIsPlantRegmap.value ? text('PlantRegMap', 'PlantRegMap') : text('未知（旧库）', 'Unknown (legacy)')),
+    n_sites: priorActiveLayerIsPlantRegmap.value ? '—' : r.n_sites,
     tf_retained: r.tf_in_network ? text('建网保留', 'Retained in network') : text('未在建网基因中', 'Outside network genes'),
     module_correlation: r.module_correlation == null ? '—' : Number(r.module_correlation.toFixed(3)),
     shared_group_tfs: r.shared_group_tfs ?? '—',
@@ -784,13 +1087,14 @@ const termHeatOption = computed<EChartsOption>(() => {
     <template #sidebar>
       <div class="d-flex flex-column gap-2">
         <div class="nav nav-pills flex-column gap-1 mb-1">
-          <button v-for="tk in (['detail', 'network', 'priority', 'annotation', 'go', 'kegg', 'prior'] as Tab[])" :key="tk"
+          <button v-for="tk in (['detail', 'network', 'priority', 'annotation', 'go', 'kegg', 'focused', 'prior'] as Tab[])" :key="tk"
             class="nav-link text-start" :class="{ active: tab === tk }" @click="tab = tk">
-            <i class="bi me-1" :class="{ detail: 'bi-grid-1x2', network: 'bi-diagram-3', priority: 'bi-trophy', annotation: 'bi-tags', go: 'bi-circle', kegg: 'bi-diagram-2', prior: 'bi-arrow-up-right-circle' }[tk]"></i>
-            {{ text({ detail: '模块详情', network: '模块内网络（Hub）', priority: '候选优先级', annotation: '基因注释', go: 'GO 富集', kegg: 'KEGG 富集', prior: '候选 TF（ReguTrace）' }[tk]!, { detail: 'Module detail', network: 'Intra-module (hub)', priority: 'Candidate priority', annotation: 'Annotation', go: 'GO', kegg: 'KEGG', prior: 'Candidate TFs (ReguTrace)' }[tk]!) }}
+            <i class="bi me-1" :class="{ detail: 'bi-grid-1x2', network: 'bi-diagram-3', priority: 'bi-trophy', annotation: 'bi-tags', go: 'bi-circle', kegg: 'bi-diagram-2', focused: 'bi-crosshair', prior: 'bi-arrow-up-right-circle' }[tk]"></i>
+            {{ text({ detail: '模块详情', network: '模块内网络（Hub）', priority: '候选优先级', annotation: '基因注释', go: 'GO 富集', kegg: 'KEGG 富集', focused: '聚焦特征', prior: '候选 TF（ReguTrace）' }[tk]!, { detail: 'Module detail', network: 'Intra-module (hub)', priority: 'Candidate priority', annotation: 'Annotation', go: 'GO', kegg: 'KEGG', focused: 'Focused features', prior: 'Candidate TFs (ReguTrace)' }[tk]!) }}
           </button>
         </div>
         <hr class="my-1" />
+        <template v-if="tab !== 'focused'">
         <label class="form-label small mb-0">{{ text('性状', 'Trait') }}</label>
         <select v-model="store.draft.module_detail.select_trait" class="form-select form-select-sm">
           <option value="">{{ text('选择性状', 'Select trait') }}</option>
@@ -806,6 +1110,7 @@ const termHeatOption = computed<EChartsOption>(() => {
           <i class="bi bi-exclamation-triangle-fill me-1"></i>{{ text('上游步骤需重跑：', 'Upstream steps need a re-run:') }}
           <span v-for="r in invalidReasons" :key="r.step" class="me-1">{{ r.step }}（{{ r.reason }}）</span>
         </div>
+        </template>
 
         <template v-if="tab === 'network'">
           <hr class="my-1" />
@@ -892,8 +1197,125 @@ const termHeatOption = computed<EChartsOption>(() => {
           </details>
 
           <button class="btn btn-primary w-100" :disabled="!canRunDetail" @click="syncHub(); store.run('hub')">{{ text('运行候选基因', 'Run hub') }}</button>
-          <div v-if="hubStale" class="small text-warning mt-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ text('候选基因（hub）需重新运行（引擎已更新）', 'Hub needs a re-run (engine changed)') }}</div>
+          <div v-if="hubStale" class="small text-warning mt-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ hubStaleMessage }}</div>
+          <template v-if="tfOverlayAvailable">
+            <hr class="my-1" />
+            <div class="d-flex align-items-center gap-1">
+              <span class="text-muted small fw-semibold">{{ text('TF→target 叠加', 'TF→target overlay') }}</span>
+              <HelpTip :label="text('TF→target overlay 说明', 'TF→target overlay help')">
+                <h6 class="mb-2">{{ text('TF→target 叠加', 'TF→target overlay') }}</h6>
+                <div class="d-flex flex-wrap gap-3 mb-2 small align-items-center">
+                  <span class="d-inline-flex align-items-center gap-1"><span class="d-inline-block rounded-circle" style="width:14px;height:14px;border:3px solid #7c3aed;background:#fff"></span>{{ text('TF 节点', 'TF node') }}</span>
+                  <span><span class="d-inline-block" style="width:16px;height:3px;background:#0072B2"></span> high</span>
+                  <span><span class="d-inline-block" style="width:16px;height:3px;background:#E69F00"></span> medium</span>
+                  <span><span class="d-inline-block" style="width:16px;height:3px;background:#CC79A7"></span> low</span>
+                </div>
+                <div class="d-flex flex-wrap gap-3 mb-2 small align-items-center">
+                  <span class="text-muted">{{ text('PlantRegMap evidence:', 'PlantRegMap evidence:') }}</span>
+                  <span><span class="d-inline-block" style="width:16px;height:3px;background:#009E73"></span> FunTFBS</span>
+                  <span><span class="d-inline-block" style="width:16px;height:3px;background:#E69F00"></span> motif_CE</span>
+                  <span><span class="d-inline-block" style="width:16px;height:3px;background:#CC79A7"></span> motif</span>
+                </div>
+                <ul class="small mb-0 ps-3">
+                  <li>{{ text('TF→target 边来自 Data Import 的 tf_target prior（default/extended 可选），只画 target 在当前共表达网络里的边。', 'TF→target edges come from the tf_target prior imported in Data Import (default/extended selectable); only targets in the current coexpression network are drawn.') }}</li>
+                  <li>{{ text('TF 是候选上游 TF：用本模块基因查询 prior，可不在该共表达模块内（例 cyan 0/69、blue 1/266）。TF 范围：候选上游 = 全部；网络内 = 任意网络模块；仅本模块 = 同模块。hover TF 节点显示 family（如 MYB / bHLH；PlantRegMap 无 family 字段则 n/a）与成员关系。', 'TFs are candidate upstream regulators queried with this module\'s genes and need not be coexpression members (e.g. cyan 0/69, blue 1/266). TF set: upstream candidates = all; in network = any network module; in this module = same module. Hovering a TF node shows its family (e.g. MYB / bHLH; n/a when PlantRegMap has no family field) and membership.') }}</li>
+                  <li>{{ text('ReguTrace 边色 = confidence_label、边宽 = stat_weight；PlantRegMap 边色 = evidence 类型（多 tag 时取 FunTFBS > motif_CE > motif）、宽度统一。箭头 TF→target。', 'ReguTrace edge colour = confidence_label, width = stat_weight; PlantRegMap edge colour = evidence type (FunTFBS > motif_CE > motif when multiple), uniform width. Arrow TF→target.') }}</li>
+                  <li>{{ text('TF 节点用紫色边框；默认 Node color=hub 时，hub gene 与普通节点填充色不同。', 'TF nodes use a purple border; with the default Node color=hub, hub genes and other nodes have different fills.') }}</li>
+                  <li>{{ text('只绘制 target 在当前共表达网络里的边；共表达边仍按 weight 着色。', 'Only edges whose target is in the current coexpression network are drawn; coexpression edges still colour by weight.') }}</li>
+                </ul>
+              </HelpTip>
+            </div>
+            <label class="small mb-0 d-flex align-items-center gap-1"><input type="checkbox" class="form-check-input" v-model="tfOverlayEnabled" />{{ text('显示 TF→target', 'Show TF→target') }}</label>
+            <template v-if="tfOverlayEnabled">
+              <div class="d-flex gap-2">
+                <label class="small mb-0 flex-fill">{{ text('层', 'Layer') }}
+                  <select v-model="tfOverlayLayer" class="form-select form-select-sm"><option value="default">default</option><option value="extended" :disabled="tfOverlayIsPlantRegmap">extended</option></select>
+                </label>
+                <label v-if="!tfOverlayIsPlantRegmap" class="small mb-0 flex-fill">confidence
+                  <select v-model="tfOverlayConfidence" class="form-select form-select-sm"><option value="all">all</option><option value="high">high</option><option value="medium">medium</option></select>
+                </label>
+              </div>
+              <label class="small mb-0 d-block">{{ text('TF 范围', 'TF set') }}
+                <select v-model="tfOverlayScope" class="form-select form-select-sm">
+                  <option value="candidate">{{ text('候选上游 TF（可不在模块内）', 'upstream candidates (may be outside module)') }}</option>
+                  <option value="network">{{ text('网络内 TF（任意模块）', 'TFs in network (any module)') }}</option>
+                  <option value="module">{{ text('仅本模块 TF', 'in this module only') }}</option>
+                </select>
+              </label>
+              <div class="d-flex gap-2 align-items-center">
+                <label class="small mb-0 flex-fill d-flex align-items-center gap-1">{{ text('TF 边框色', 'TF border') }}<input type="color" v-model="tfBorderColor" class="form-control form-control-color form-control-sm" /></label>
+                <label class="small mb-0 flex-fill">{{ text('粗细', 'Width') }} <b>{{ tfBorderWidth }}</b><input type="range" class="form-range" min="1" max="8" step="0.5" v-model.number="tfBorderWidth" /></label>
+              </div>
+              <div v-if="tfOverlayLoading" class="small text-muted">{{ text('加载中…', 'Loading…') }}</div>
+              <div v-else-if="tfOverlayError" class="small text-warning">{{ tfOverlayError }}</div>
+              <div v-else-if="tfOverlayAnalysis && !tfOverlayHasEdges" class="small text-muted">{{ text('此 prior 没有边级信息', 'No edge-level data in this prior') }}</div>
+              <div v-else-if="tfOverlayAnalysis && tfOverlayStats.edges === 0" class="small text-muted">{{ text('此 TF 范围无可见 TF→target 边；可换 TF 范围。', 'No visible TF→target edges in this TF set; try another TF set.') }}</div>
+              <div v-else-if="tfOverlayAnalysis" class="small text-muted">{{ tfOverlayStats.tfs }} TF · {{ tfOverlayStats.edges }} {{ text('条边', 'edges') }}</div>
+            </template>
+          </template>
         </template>
+        <template v-if="tab === 'focused'">
+          <hr class="my-1" />
+          <div class="d-flex align-items-center gap-1">
+            <span class="text-muted small fw-semibold">{{ text('基因 / 基因集', 'Gene / gene set') }}</span>
+            <HelpTip :label="text('聚焦特征说明', 'Focused features help')">
+              <h6 class="mb-2">{{ text('聚焦特征网络', 'Focused features network') }}</h6>
+              <ol class="small mb-0 ps-3">
+                <li>{{ text('输入一个或多个基因 ID（逗号、空格或换行分隔）。', 'Enter one or more gene IDs (comma, space or newline separated).') }}</li>
+                <li>{{ text('自动在当前过滤后的表达与共表达网络中匹配；不在网络中的输入会列在 warning。', 'Matched automatically against the current filtered expression/coexpression network; inputs outside it are listed in a warning.') }}</li>
+                <li>{{ text('种子 + top-N TOM 邻居组成局部网络；跨模块时节点按模块颜色着色。', 'Seeds + top-N TOM neighbours form the local network; node fill is the module colour, including cross-module sets.') }}</li>
+                <li>{{ text('GO / KEGG 富集使用匹配到的输入基因集。', 'GO / KEGG enrichment uses the matched input gene set.') }}</li>
+                <li>{{ text('TF→target 叠加：只用基因集查询 prior（不使用 trait）；可看整个聚焦网络或输入基因集。', 'TF→target overlay queries the prior from the gene set only (no trait); can target the whole focused network or the input gene set.') }}</li>
+              </ol>
+            </HelpTip>
+          </div>
+          <textarea v-model="focusedGenesText" rows="4" class="form-control form-control-sm font-monospace" :placeholder="text('BnaA01g... 每行一个或逗号分隔', 'BnaA01g... one per line or comma separated')"></textarea>
+          <div class="d-flex gap-2">
+            <label class="small mb-0 flex-fill">{{ text('邻居数', 'Neighbours') }}<input type="number" min="1" max="200" v-model.number="focusedTopNeighbors" class="form-control form-control-sm" /></label>
+            <label class="small mb-0 flex-fill">{{ text('阈值', 'Threshold') }}<input type="number" min="0" max="1" step="0.001" v-model.number="focusedWeightThreshold" class="form-control form-control-sm" /></label>
+          </div>
+          <div class="d-flex gap-2">
+            <label class="small mb-0 flex-fill">{{ text('最大节点', 'Max nodes') }}<input type="number" min="1" max="2000" v-model.number="focusedMaxNodes" class="form-control form-control-sm" /></label>
+            <label class="small mb-0 flex-fill">{{ text('节点大小', 'Size by') }}<select v-model="focusedSizeBasis" class="form-select form-select-sm"><option value="degree">degree</option><option value="fixed">fixed</option></select></label>
+          </div>
+          <label class="small mb-0">{{ text('标签', 'Labels') }}<select v-model="focusedLabelMode" class="form-select form-select-sm"><option value="all">{{ text('全部', 'All') }}</option><option value="hub">{{ text('仅输入基因', 'Input genes only') }}</option><option value="none">{{ text('无', 'None') }}</option></select></label>
+          <button class="btn btn-primary w-100" :disabled="!focusedCanRun" @click="store.run('focused_features')"><i class="bi bi-crosshair me-1"></i>{{ text('构建聚焦网络', 'Build focused network') }}</button>
+          <template v-if="tfOverlayAvailable">
+            <hr class="my-1" />
+            <div class="d-flex align-items-center gap-1">
+              <span class="text-muted small fw-semibold">{{ text('TF→target 叠加', 'TF→target overlay') }}</span>
+              <HelpTip :label="text('聚焦网络 TF→target 说明', 'Focused TF→target overlay help')">
+                <h6 class="mb-2">{{ text('聚焦网络的 TF→target', 'TF→target on the focused network') }}</h6>
+                <ul class="small mb-0 ps-3">
+                  <li>{{ text('只按基因集查询，不使用 trait / 表型。', 'Queried from the gene set only — no trait/phenotype is used.') }}</li>
+                  <li>{{ text('目标可选「整个聚焦网络」（seed + 邻居）或「输入基因集」；TF 是候选上游 TF，可不在聚焦网络里。', 'Targets can be the whole focused network (seeds + neighbours) or only the input gene set; TFs are upstream candidates and may be outside it.') }}</li>
+                  <li>{{ text('ReguTrace 边色=confidence_label、宽=stat_weight；PlantRegMap 边色=evidence 类型（FunTFBS > motif_CE > motif）。', 'ReguTrace edge colour=confidence_label, width=stat_weight; PlantRegMap colour=evidence type (FunTFBS > motif_CE > motif).') }}</li>
+                  <li>{{ text('hover TF 节点显示 family（如 MYB / bHLH）与成员关系。', 'Hover a TF node to see its family (e.g. MYB / bHLH) and membership.') }}</li>
+                </ul>
+              </HelpTip>
+            </div>
+            <label class="small mb-0 d-flex align-items-center gap-1"><input type="checkbox" class="form-check-input" v-model="tfOverlayEnabled" />{{ text('显示 TF→target', 'Show TF→target') }}</label>
+            <template v-if="tfOverlayEnabled">
+              <div class="d-flex gap-2">
+                <label class="small mb-0 flex-fill">{{ text('TF 目标', 'TF target') }}
+                  <select v-model="focusedTfOverlayTargetScope" class="form-select form-select-sm"><option value="network">{{ text('整个聚焦网络', 'focused network') }}</option><option value="matched">{{ text('输入基因集', 'input gene set') }}</option></select>
+                </label>
+                <label class="small mb-0 flex-fill">{{ text('层', 'Layer') }}
+                  <select v-model="tfOverlayLayer" class="form-select form-select-sm"><option value="default">default</option><option value="extended" :disabled="focusedTfOverlayIsPlantRegmap">extended</option></select>
+                </label>
+              </div>
+              <label v-if="!focusedTfOverlayIsPlantRegmap" class="small mb-0">confidence
+                <select v-model="tfOverlayConfidence" class="form-select form-select-sm"><option value="all">all</option><option value="high">high</option><option value="medium">medium</option></select>
+              </label>
+              <div v-if="focusedTfOverlayLoading" class="small text-muted">{{ text('加载中…', 'Loading…') }}</div>
+              <div v-else-if="focusedTfOverlayError" class="small text-warning">{{ focusedTfOverlayError }}</div>
+              <div v-else-if="focusedTfOverlayAnalysis && !focusedTfOverlayHasEdges" class="small text-muted">{{ text('此 prior 没有边级信息', 'No edge-level data in this prior') }}</div>
+              <div v-else-if="focusedTfOverlayAnalysis" class="small text-muted">{{ focusedTfOverlayStats.tfs }} TF · {{ focusedTfOverlayStats.edges }} {{ text('条边', 'edges') }}</div>
+            </template>
+          </template>
+          <div v-if="focusedStale" class="small text-warning">{{ text('参数或网络已变更，需要重新运行。', 'Settings or network changed; run again.') }}</div>
+        </template>
+
       </div>
     </template>
 
@@ -917,6 +1339,7 @@ const termHeatOption = computed<EChartsOption>(() => {
     <template v-else-if="tab === 'network'">
       <div v-if="hub">
         <p class="text-muted small mb-1">{{ hub.module }} × {{ hub.trait_name }} · {{ hub.hub_genes.length }} {{ text('个候选基因', 'hub genes') }} · {{ text('模块内网络', 'intra-module') }}</p>
+        <div v-if="hubModuleMismatch" class="alert alert-warning py-1 small mb-2"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ text('当前显示的 Hub 网络属于', 'Current hub network belongs to') }} <b>{{ hub.module }}</b>；{{ text('Module 选择是', 'module selection is') }} <b>{{ selectedModuleId }}</b>。{{ text('TF→target 叠加已停用；请点击左侧 Run hub 重算后再看。', 'TF→target overlay is withheld; click Run hub on the left to refresh.') }}</div>
         <p class="text-muted small mb-1">
           {{ text('显示', 'Shown') }}：{{ displayNetwork?.nodes.length ?? 0 }} / {{ hub.network.nodes.length }} {{ text('节点', 'nodes') }}（{{ retention.nodePct }}%）
           · {{ displayNetwork?.edges.length ?? 0 }} / {{ hub.network.edges.length }} {{ text('边', 'edges') }}（{{ retention.edgePct }}%）
@@ -948,8 +1371,9 @@ const termHeatOption = computed<EChartsOption>(() => {
         </div>
         <div v-if="displayMode === 'full' && (displayNetwork?.edges.length ?? 0) > 2000" class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ text('完整诱导子图边数较多，渲染可能较慢（不会静默截断）。', 'Full induced graph has many edges and may render slowly (no silent truncation).') }}</div>
         <div v-else-if="largeNetwork" class="alert alert-warning py-2 small"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ text('网络较大，可能较慢', 'Large network, may be slow') }}（{{ netNodeCount }} / {{ netEdgeCount }}）</div>
+        <div v-if="tfOverlayAnalysis" class="small text-muted mb-1">TF→target（{{ tfOverlayScopeLabel }}）：{{ tfOverlayStats.tfs }} TF · {{ tfOverlayStats.edges }} {{ text('条边', 'edges') }}<span v-if="!tfOverlayHasEdges"> · {{ text('此 prior 无 edge-level 信息', 'no edge-level data in this prior') }}</span></div>
         <NetworkGraph
-          :network="displayNetwork ?? hub.network"
+          :network="tfOverlayNetwork ?? displayNetwork ?? hub.network"
           :layout="layout"
           :size-basis="sizeBasis"
           :node-size-min="nodeSizeMin"
@@ -971,6 +1395,8 @@ const termHeatOption = computed<EChartsOption>(() => {
           :node-border-width="nodeBorderWidth"
           :ring-top-n="ringTopN"
           :ring-inner-n="ringInnerN"
+          :tf-border-color="tfBorderColor"
+          :tf-border-width="tfBorderWidth"
         />
         <div v-if="selectedElement" class="card p-3 mt-3 border-start border-4" :class="selectedElement.kind === 'edge' ? 'border-primary' : 'border-success'">
           <div class="d-flex align-items-center justify-content-between mb-1">
@@ -988,6 +1414,7 @@ const termHeatOption = computed<EChartsOption>(() => {
                 <tr v-if="selectedElement.data.tomStrength != null"><td>{{ text('TOM strength', 'TOM strength') }}</td><td>{{ selectedElement.data.tomStrength.toFixed(2) }}</td></tr>
                 <tr v-if="selectedElement.data.kwithin != null"><td>{{ text('kWithin', 'kWithin') }}</td><td>{{ selectedElement.data.kwithin.toFixed(2) }}</td></tr>
                 <tr><td>{{ text('科学 hub / 网络种子', 'hub / seed') }}</td><td>{{ selectedElement.data.isHubSci ? 'hub' : '—' }} / {{ selectedElement.data.isHub ? 'seed' : '—' }}</td></tr>
+                <tr v-if="selectedElement.data.isTF"><td>{{ text('TF 节点', 'TF node') }}</td><td>yes</td></tr>
               </tbody>
             </table>
           </template>
@@ -995,7 +1422,11 @@ const termHeatOption = computed<EChartsOption>(() => {
             <div class="small">{{ text('连接', 'Edge') }}：<b>{{ selectedElement.data.source }}</b> ↔ <b>{{ selectedElement.data.target }}</b></div>
             <table class="table table-sm small mb-0 mt-1">
               <tbody>
-                <tr><td>{{ text('连接强度（weight）', 'strength (weight)') }}</td><td>{{ selectedElement.data.weight.toFixed(4) }}</td></tr>
+                <tr v-if="selectedElement.data.kind === 'tf_target'"><td>confidence_label</td><td>{{ selectedElement.data.confidence || '—' }}</td></tr>
+                <tr v-if="selectedElement.data.kind === 'tf_target'"><td>stat_weight</td><td>{{ Number(selectedElement.data.statWeight ?? 0).toFixed(2) }}</td></tr>
+                <tr v-if="selectedElement.data.kind === 'tf_target'"><td>motif</td><td>{{ selectedElement.data.motifName || selectedElement.data.motifId || '—' }}</td></tr>
+                <tr v-if="selectedElement.data.kind === 'tf_target'"><td>n_sites</td><td>{{ selectedElement.data.nSites ?? '—' }}</td></tr>
+                <tr v-if="selectedElement.data.kind !== 'tf_target'"><td>{{ text('连接强度（weight）', 'strength (weight)') }}</td><td>{{ selectedElement.data.weight.toFixed(4) }}</td></tr>
               </tbody>
             </table>
           </template>
@@ -1143,18 +1574,23 @@ const termHeatOption = computed<EChartsOption>(() => {
         </div>
         <span v-if="priorLoading" class="spinner-border spinner-border-sm ms-auto"></span>
       </div>
-      <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <div v-if="!priorAnalysis || priorActiveLayerIsDefault || priorActiveLayerIsExtended" class="d-flex flex-wrap align-items-center gap-2 mb-2">
         <label class="small mb-0 d-flex align-items-center gap-1" for="prior-include-extended">
           <input id="prior-include-extended" v-model="priorIncludeExtended" type="checkbox" class="form-check-input mt-0" :disabled="priorLoading" />
           <span>{{ text('Include broad/extended（显式放宽，≤10%）', 'Include broad/extended (explicit, ≤10%)') }}</span>
         </label>
-        <span class="small text-muted">
-          {{ text('默认关闭：只读 final default 表（tf_target_relations；≤2%；Phase 1 验收 DB 为 260 TF / 237,311 pairs）。打开后读取 extended 表（tf_target_relations_extended；≤10%；验收 DB 为 365 TF / 447,311 pairs）并显示警告；层计数以实际 layer_counts 为准，extended 绝不混入默认层。', 'Off by default: reads only the final default table (tf_target_relations; ≤2%; 260 TFs / 237,311 pairs for the Phase 1 acceptance DB). Turning it on reads the extended table (tf_target_relations_extended; ≤10%; 365 TFs / 447,311 pairs for that DB) with a warning; the actual layer_counts are authoritative and extended is never merged into the default layer.') }}
-        </span>
+        <HelpTip :label="text('default / extended 说明', 'default / extended help')">
+          <h6 class="mb-2">{{ text('default 与 extended', 'default and extended') }}</h6>
+          <ul class="small mb-0 ps-3">
+            <li>{{ text('默认：tf_target_relations（final default；≤2%）。', 'Default: tf_target_relations (final default; ≤2%).') }}</li>
+            <li>{{ text('打开开关：tf_target_relations_extended（≤10%，含 broad TF）；会显示警告，绝不与默认层混合。', 'Switch on: tf_target_relations_extended (≤10%, includes broad TFs); warned and never merged with the default layer.') }}</li>
+            <li>{{ text('层计数以实际 layer_counts 为准。', 'Actual layer_counts from the response are authoritative.') }}</li>
+          </ul>
+        </HelpTip>
       </div>
       <div v-if="priorShowExtendedWarning" class="alert alert-warning small py-2 mb-2" role="alert">
         <i class="bi bi-exclamation-triangle-fill me-1"></i>
-        {{ text('已启用 extended 视图：将显示 target_fraction ≤10% 的 broad TF。这是显式放宽层，不是默认 prior，不得与默认结果混用；下方表/图/富集均切换到 extended 表，警告随数据返回。', 'Extended view enabled: shows broad TFs with target_fraction ≤10%. This is an explicit relaxed layer, not the default prior, and must not be mixed into default results; table/graph/enrichment below all switch to the extended table and the warning accompanies the data.') }}
+        {{ text('extended 视图：≤10% · broad TF · 非默认 prior', 'Extended view: ≤10% · broad TFs · not the default prior') }}
       </div>
       <div v-if="priorAnalysis" class="small text-muted mb-2">
         <div v-if="priorActiveLayerIsDefault" class="alert alert-success py-2 small mb-2 text-body" role="status">
@@ -1163,9 +1599,6 @@ const termHeatOption = computed<EChartsOption>(() => {
             <span><b>{{ text('默认 prior（final default 表）', 'Default prior (final default table)') }}</b><template v-if="priorRulesText"> · {{ priorRulesText }}</template></span>
             <span v-if="priorLayer" class="ms-auto fw-semibold">{{ (priorLayer.tf_count ?? 0).toLocaleString() }} TF / {{ (priorLayer.pair_count ?? 0).toLocaleString() }} pairs</span>
           </div>
-          <div class="mt-1">
-            {{ text('默认只读 tf_target_relations：strict RBH、α=0.05、≥2 sites、target_fraction ≤2%、cluster 代表、每 TF cap 2,000。不包含 broad/overbroad/cluster 非代表/exploratory。2% / 10% / 2,000 是产品阈值，不是 FDR 或生物学真值；默认排除不等于这些 TF 没有结合（overbroad/broad 可见于 extended）。', 'Default reads tf_target_relations only: strict RBH, α=0.05, ≥2 sites, target_fraction ≤2%, cluster representatives, per-TF cap 2,000. It excludes broad/overbroad/cluster non-representatives/exploratory relations. 2% / 10% / 2,000 are product thresholds, not FDR or biological truth; exclusion does not mean those TFs do not bind (overbroad/broad are visible in extended).') }}
-          </div>
         </div>
         <div v-else-if="priorActiveLayerIsExtended" class="alert alert-warning py-2 small mb-2 text-body" role="alert">
           <div class="d-flex flex-wrap gap-2 align-items-center">
@@ -1173,19 +1606,32 @@ const termHeatOption = computed<EChartsOption>(() => {
             <span><b>{{ text('显式 extended 层（tf_target_relations_extended）', 'Explicit extended layer (tf_target_relations_extended)') }}</b><template v-if="priorRulesText"> · {{ priorRulesText }}</template></span>
             <span v-if="priorLayer" class="ms-auto fw-semibold">{{ (priorLayer.tf_count ?? 0).toLocaleString() }} TF / {{ (priorLayer.pair_count ?? 0).toLocaleString() }} pairs</span>
           </div>
-          <div class="mt-1">
-            {{ text('警告：extended 放宽到 target_fraction ≤10%、包含 broad TF（2%–10%）；不是默认 prior，不得与默认结果混合。当前表、富集与 RegulatoryGraph 全部基于 extended 层。', 'Warning: extended relaxes to target_fraction ≤10% and includes broad TFs (2%–10%); it is not the default prior and must not be mixed into default results. The table, enrichment and RegulatoryGraph below all use the extended layer.') }}
+          <div class="mt-1">{{ text('extended · ≤10% · broad TF — 非默认 prior，不得与默认结果混用。', 'extended · ≤10% · broad TF — not the default prior; do not mix with default results.') }}</div>
+        </div>
+        <div v-else-if="priorActiveLayerIsPlantRegmap" class="alert alert-info py-2 small mb-2 text-body" role="status">
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <span class="badge text-bg-info">PLANTREGMAP</span>
+            <span><b>{{ text('外部预测 prior', 'External predicted prior') }}</b><template v-if="priorLayer"> · {{ (priorLayer.tf_count ?? 0).toLocaleString() }} TF / {{ (priorLayer.pair_count ?? 0).toLocaleString() }} pairs</template></span>
+            <HelpTip :label="text('PlantRegMap 外部 prior 说明', 'PlantRegMap external prior help')">
+              <h6 class="mb-2">{{ text('PlantRegMap 外部 prior', 'PlantRegMap external prior') }}</h6>
+              <ul class="small mb-0 ps-3">
+                <li>{{ text('来自 regulation_merged 文件（证据类别：motif / motif_CE / FunTFBS）。', 'From the regulation_merged file (evidence categories: motif / motif_CE / FunTFBS).') }}</li>
+                <li>{{ text('不是 ReguTrace final relations 默认层：没有 motif 阈值、位点数、confidence_label 或 stat_weight。', 'Not the ReguTrace final relations default layer: no motif threshold, site count, confidence_label or stat_weight.') }}</li>
+                <li>{{ text('富集用当前建网基因 universe 的探索性单侧 Fisher + BH（PlantRegMap 无 scanned-promoter 表）。', 'Exploratory one-sided Fisher + BH against the current network gene universe (PlantRegMap has no scanned-promoter table).') }}</li>
+                <li>{{ text('evidence 标签是来源类别，不是校准置信度。', 'Evidence tags are source categories, not calibrated confidence.') }}</li>
+              </ul>
+            </HelpTip>
           </div>
         </div>
         <div v-else class="alert alert-secondary py-2 small mb-2 text-body">
           <span class="badge text-bg-secondary me-1">LEGACY prior</span>
-          {{ text('该 prior 不是 final relations 层（仅显式审计/测试的旧 raw pairs）：无 confidence_label/stat_weight/target_fraction，也不提供 260 TF / 237,311 pairs 的默认表口径或 excluded 统计。请导入 final tf_target_relations.db。', 'This prior is not a final relations layer (legacy raw pairs, explicit audit/test only): no confidence_label/stat_weight/target_fraction, no 260 TF / 237,311 pairs default-layer semantics and no excluded counts. Import the final tf_target_relations.db.') }}
+          {{ text('该 prior 不是 final relations 层（仅显式审计/测试的旧 raw pairs）：无 confidence_label/stat_weight/target_fraction，也不提供 final default 表口径或 excluded 统计。请导入 final tf_target_relations.db。', 'This prior is not a final relations layer (legacy raw pairs, explicit audit/test only): no confidence_label/stat_weight/target_fraction, no final default-layer semantics or excluded counts. Import the final tf_target_relations.db.') }}
         </div>
         {{ text('有效模块基因 / 模块全部基因', 'Covered / requested module genes') }}: {{ priorAnalysis.gene_count }} / {{ priorAnalysis.requested_gene_count }} ·
-        {{ text('已扫描启动子 / 建网基因', 'Scanned promoters / network genes') }}: {{ priorAnalysis.universe_size }} / {{ priorAnalysis.requested_universe_size }} ·
+        {{ priorActiveLayerIsPlantRegmap ? text('背景 universe / 建网基因', 'Background universe / network genes') : text('已扫描启动子 / 建网基因', 'Scanned promoters / network genes') }}: {{ priorAnalysis.universe_size }} / {{ priorAnalysis.requested_universe_size }} ·
         {{ priorAnalysis.enrichment_available ? text('BH 检验 TF 数（含模块零命中）', 'TF tests for BH (including zero overlaps)') : text('具有背景命中的 TF 数', 'TFs with background targets') }}: {{ priorAnalysis.tested_tfs }}
         <div v-if="priorDefaultCounts || priorExtendedCounts || priorLayer" class="mt-1">
-          <b>{{ text('层计数（final relations）', 'Layer counts (final relations)') }}</b>:
+          <b>{{ priorActiveLayerIsPlantRegmap ? text('PlantRegMap 外部 prior 计数', 'PlantRegMap external prior counts') : text('层计数（final relations）', 'Layer counts (final relations)') }}</b>:
           <span v-if="priorDefaultCounts">default {{ priorDefaultCounts.tf_count.toLocaleString() }} TF / {{ priorDefaultCounts.pair_count.toLocaleString() }} pairs</span>
           <template v-if="priorExtendedCounts"> · extended {{ priorExtendedCounts.tf_count.toLocaleString() }} TF / {{ priorExtendedCounts.pair_count.toLocaleString() }} pairs</template>
           <template v-if="priorLayer"> · {{ text('当前层', 'current') }}: {{ priorAnalysis.prior_layer }} ({{ (priorLayer.tf_count ?? 0).toLocaleString() }} TF / {{ (priorLayer.pair_count ?? 0).toLocaleString() }} pairs)</template>
@@ -1194,8 +1640,8 @@ const termHeatOption = computed<EChartsOption>(() => {
           <b>{{ text('当前模块 coverage（本层）', 'Module coverage (this layer)') }}</b>:
           <template v-if="priorAnalysis.module_coverage.partial">≥ </template>{{ priorAnalysis.module_coverage.covered_genes.toLocaleString() }} / {{ priorAnalysis.module_coverage.module_genes.toLocaleString() }}
           (<template v-if="priorAnalysis.module_coverage.partial">≥</template>{{ priorCoveragePct(priorAnalysis.module_coverage) }}%)
-          {{ text('个模块基因至少有一条本层 prior 边', 'module genes have at least one edge in this layer') }}
-          <span v-if="priorAnalysis.module_coverage.scanned_module_genes != null"> · {{ text('已扫描启动子', 'scanned promoters') }}: {{ priorAnalysis.module_coverage.scanned_module_genes.toLocaleString() }}</span>
+          {{ priorActiveLayerIsPlantRegmap ? text('个模块基因至少有一条 PlantRegMap TF–target 关系', 'module genes have at least one PlantRegMap TF-target relation') : text('个模块基因至少有一条本层 prior 边', 'module genes have at least one edge in this layer') }}
+          <span v-if="priorAnalysis.module_coverage.scanned_module_genes != null"> · {{ priorActiveLayerIsPlantRegmap ? text('模块内已评估基因', 'module genes assessed') : text('已扫描启动子', 'scanned promoters') }}: {{ priorAnalysis.module_coverage.scanned_module_genes.toLocaleString() }}</span>
           <span v-if="priorAnalysis.module_coverage.partial" class="text-warning-emphasis">
             · {{ text('下界（非精确覆盖率）：关系边被截断，只统计了已返回的边；未返回的边可能覆盖更多模块基因。', 'lower bound (not an exact coverage): only returned edges were counted; omitted edges may cover more module genes.') }}
           </span>
@@ -1204,8 +1650,9 @@ const termHeatOption = computed<EChartsOption>(() => {
           <template v-if="priorWindowText"><b>{{ text('Promoter window', 'Promoter window') }}</b>: {{ priorWindowText }} ({{ text('TSS 上游/下游', 'upstream/downstream of TSS') }})</template>
           <template v-if="priorAnalysis.layer?.target_fraction_denominator != null"> · {{ text('target_fraction 分母（已扫描启动子）', 'target_fraction denominator (scanned promoters)') }}: {{ priorAnalysis.layer.target_fraction_denominator.toLocaleString() }}</template>
         </div>
-        <div v-if="priorAnalysis.edges_truncated" class="mt-1 text-warning-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>{{ text('后端返回的关系边已截断（edges_truncated=true，上限 50,000 条）：图、tooltip 与 coverage 仅基于已返回的边，coverage 为下界（≥）。聚焦单个 TF 只能查看已返回的边；完整关系请使用当前层的导出。', 'The returned relation edges were truncated (edges_truncated=true, 50,000 cap): the graph, tooltip and coverage only use the returned edges and coverage is a lower bound (≥). Focusing a TF only shows returned edges; use the current-layer export for the complete relations.') }}</div>
-        <div>{{ text('Fisher 单侧富集，背景为建网基因与已扫描启动子的交集；不是因果调控检验。相同 PWM 组不是独立证据。kME 是 TF 表达与当前模块 eigengene 的相关性，不表示激活或抑制。', 'One-sided Fisher enrichment against network genes intersected with scanned promoters; not causal regulation. Shared PWM groups are not independent evidence. kME is TF expression correlation with this module eigengene, not activation or repression.') }}</div>
+        <div v-if="priorAnalysis.edges_truncated && !priorActiveLayerIsPlantRegmap" class="mt-1 text-warning-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>{{ text('后端返回的关系边已截断（edges_truncated=true，上限 50,000 条）：图、tooltip 与 coverage 仅基于已返回的边，coverage 为下界（≥）。聚焦单个 TF 只能查看已返回的边；完整关系请使用当前层的导出。', 'The returned relation edges were truncated (edges_truncated=true, 50,000 cap): the graph, tooltip and coverage only use the returned edges and coverage is a lower bound (≥). Focusing a TF only shows returned edges; use the current-layer export for the complete relations.') }}</div>
+        <div v-else-if="priorAnalysis.edges_truncated" class="mt-1 text-warning-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>{{ text('PlantRegMap 模块边在 50,000 条上限处截断：hub overlay 仅基于已返回的边（可能不完整）；module coverage 按完整 DB 计算。', 'PlantRegMap module edges are truncated at the 50,000 cap: the hub overlay only uses the returned edges (may be incomplete); module coverage is computed from the full DB.') }}</div>
+        <div>{{ priorActiveLayerIsPlantRegmap ? text('Fisher 单侧富集，背景为当前建网基因 universe（PlantRegMap 无 scanned-promoter 表）；不是因果调控检验。evidence 标签不是独立证据或校准置信度。kME 是 TF 表达与当前模块 eigengene 的相关性，不表示激活或抑制。', 'One-sided Fisher enrichment against the current network gene universe (PlantRegMap has no scanned-promoter table); not causal regulation. Evidence tags are not independent evidence or calibrated confidence. kME is TF expression correlation with this module eigengene, not activation or repression.') : text('Fisher 单侧富集，背景为建网基因与已扫描启动子的交集；不是因果调控检验。相同 PWM 组不是独立证据。kME 是 TF 表达与当前模块 eigengene 的相关性，不表示激活或抑制。', 'One-sided Fisher enrichment against network genes intersected with scanned promoters; not causal regulation. Shared PWM groups are not independent evidence. kME is TF expression correlation with this module eigengene, not activation or repression.') }}</div>
         <div v-if="!priorAnalysis.enrichment_available">{{ text('旧库缺少已扫描启动子背景：仅展示候选计数，不计算富集和 FDR。请重新导出调控背景 DB。', 'This legacy prior lacks a scanned-promoter universe: counts only, no enrichment or FDR. Re-export a regulatory background DB.') }}</div>
         <div v-if="!priorAnalysis.correlation_available">{{ text('模块性状结果未计算或已过期：kME 不可用。未保留在建网基因中不等于没有表达。', 'Current module-trait results unavailable: kME not computed. Outside the network does not mean unexpressed.') }}</div>
         <div class="mt-1">
@@ -1233,10 +1680,10 @@ const termHeatOption = computed<EChartsOption>(() => {
       <div class="d-flex flex-wrap gap-3 align-items-center mb-2" v-if="priorAnalysis">
         <label><input type="checkbox" v-model="priorSignificantOnly" :disabled="!priorAnalysis.enrichment_available" /> {{ text('仅富集 FDR ≤0.05 且倍数 >1', 'Only enriched: FDR ≤0.05 and fold >1') }}</label>
         <label><input type="checkbox" v-model="priorRetainedOnly" /> {{ text('仅建网保留的 TF', 'Only TFs retained in network') }}</label>
-        <select v-model="priorMappingFilter" class="form-select form-select-sm" style="width: auto" :aria-label="text('映射证据筛选', 'Mapping evidence filter')">
+        <select v-if="!priorActiveLayerIsPlantRegmap" v-model="priorMappingFilter" class="form-select form-select-sm" style="width: auto" :aria-label="text('映射证据筛选', 'Mapping evidence filter')">
           <option value="">{{ text('全部映射证据', 'All mapping evidence') }}</option><option value="strict_rbh">Strict RBH</option><option value="dbd_calibrated">Calibrated DBD</option><option value="dbd_exploratory">Exploratory DBD</option>
         </select>
-        <select v-model="priorGroupFilter" class="form-select form-select-sm" style="width: auto" :aria-label="text('共享 PWM 组', 'Shared PWM group')"><option value="">{{ text('全部 PWM 组', 'All PWM groups') }}</option><option v-for="group in priorGroupOptions" :key="group" :value="group">{{ group }}</option></select>
+        <select v-if="!priorActiveLayerIsPlantRegmap" v-model="priorGroupFilter" class="form-select form-select-sm" style="width: auto" :aria-label="text('共享 PWM 组', 'Shared PWM group')"><option value="">{{ text('全部 PWM 组', 'All PWM groups') }}</option><option v-for="group in priorGroupOptions" :key="group" :value="group">{{ group }}</option></select>
       </div>
       <div v-if="priorError" class="alert alert-warning small">{{ priorError }}</div>
       <template v-if="priorAnalysis">
@@ -1253,11 +1700,12 @@ const termHeatOption = computed<EChartsOption>(() => {
         <div v-else class="alert alert-light border small mt-2 mb-2">
           <i class="bi bi-diagram-2 me-1"></i>
           <template v-if="priorActiveLayerIsDefault || priorActiveLayerIsExtended">{{ text('该 final 层响应未包含关系边（契约异常或 sidecar 版本过旧），无法绘制子图或核验 coverage；上方已给出 warning。请更新 ReguTrace 或重新导入/导出 final tf_target_relations.db。', 'This final-layer response did not include relation edges (contract violation or outdated sidecar), so the graph cannot be drawn and coverage cannot be verified; a warning is shown above. Update ReguTrace or re-import/export the final tf_target_relations.db.') }}</template>
+          <template v-else-if="priorActiveLayerIsPlantRegmap">{{ text('PlantRegMap 外部 prior 只有 TF–target 对与证据标签，没有 ReguTrace 的位点级/置信度字段，因此本版不绘制 RegulatoryGraph；请使用上表的模块 target 数、fold 与 FDR。', 'The PlantRegMap external prior has only TF-target pairs and evidence tags, no ReguTrace site-level/confidence fields; no RegulatoryGraph is drawn in this version. Use the table module targets, fold and FDR.') }}</template>
           <template v-else>{{ text('旧 prior 不含 TF–target 关系边（无 final relations 层），无法绘制调控子图；请导入 final tf_target_relations.db。', 'This prior has no TF–target relation edges (no final relations layer), so the regulatory subgraph cannot be drawn; import the final tf_target_relations.db.') }}</template>
         </div>
       </template>
       <template v-if="!priorError && priorDisplayRows.length">
-        <p class="small text-muted mb-1">{{ text('点击任意 TF 行可在上方子图中聚焦该 TF；子图只绘制当前表筛选后可见的 TF，与下表一致。', 'Click a TF row to focus that TF in the graph above; the graph draws only TFs visible after the current table filters, matching the table below.') }}</p>
+        <p class="small text-muted mb-1">{{ priorActiveLayerIsPlantRegmap ? text('下表主列为模块内 target 数、富集倍数与 BH FDR；可按建网保留状态筛选。', 'The table main columns are module targets, fold enrichment and BH FDR; filter by network retention.') : text('点击任意 TF 行可在上方子图中聚焦该 TF；子图只绘制当前表筛选后可见的 TF，与下表一致。', 'Click a TF row to focus that TF in the graph above; the graph draws only TFs visible after the current table filters, matching the table below.') }}</p>
         <SimpleTable :columns="[
           { key: 'tf_id', label: 'TF' },
           { key: 'module_targets', label: text('模块候选数', 'Module hits') },
@@ -1304,13 +1752,115 @@ const termHeatOption = computed<EChartsOption>(() => {
         { key: 'module_correlation', label: 'TF–module kME' },
         { key: 'motif_group', label: text('PWM 组', 'PWM group') },
         { key: 'shared_group_tfs', label: text('同 PWM 组 TF 数', 'TFs in PWM group') },
-        { key: 'evidence_levels', label: text('证据级别', 'Evidence levels') },
+        { key: 'evidence_levels', label: priorActiveLayerIsPlantRegmap ? text('PlantRegMap 证据类型', 'PlantRegMap evidence types') : text('证据级别', 'Evidence levels') },
       ]" :rows="priorDisplayRows" scroll-height="560px" :filename="'tf_target_full_evidence_' + (selectedModuleId || 'module')" />
         </details>
       </template>
       <p v-else-if="!priorError && !priorLoading && priorAnalysis" class="text-muted small">
         {{ text('当前条件下没有候选。可关闭富集/建网筛选查看全部；检查 prior 层覆盖和基因 ID。不显著不等于没有调控，排除也不等于没有结合；如需放宽覆盖可显式打开 extended（有警告）。', 'No candidates under these filters. Disable enrichment/network filters to inspect all; check prior layer coverage and gene IDs. Lack of significance does not prove absence of regulation, and exclusion does not prove no binding; explicitly enable extended (with warning) if you need broader coverage.') }}
       </p>
+    </template>
+
+    <template v-else-if="tab === 'focused'">
+      <template v-if="focusedResult">
+        <p class="text-muted small mb-1">
+          {{ focusedResult.matched_count }} / {{ focusedResult.input_genes.length }} {{ text('输入基因匹配', 'input genes matched') }}
+          · {{ focusedResult.n_nodes }} {{ text('节点', 'nodes') }} · {{ focusedResult.n_edges }} {{ text('边', 'edges') }}
+          · {{ focusedResult.cross_module ? focusedResult.modules.length + ' ' + text('个模块（跨模块）', 'modules (cross-module)') : (focusedResult.modules[0] || '—') }}
+          · TOM power {{ focusedResult.power }} · {{ text('阈值', 'threshold') }} {{ focusedResult.weight_threshold }}
+        </p>
+        <div v-if="focusedStale" class="alert alert-warning py-1 small">{{ text('参数或网络已变更，需要重新运行。', 'Settings or network changed; run again.') }}</div>
+        <div v-for="(w, i) in focusedResult.warnings" :key="i" class="alert alert-warning py-1 small">{{ w }}</div>
+        <div v-if="focusedTfOverlayAnalysis" class="small text-muted mb-1">TF→target（{{ focusedTfOverlayTargetScopeLabel }}）：{{ focusedTfOverlayStats.tfs }} TF · {{ focusedTfOverlayStats.edges }} {{ text('条边', 'edges') }}<span v-if="!focusedTfOverlayHasEdges"> · {{ text('此 prior 无 edge-level 信息', 'no edge-level data in this prior') }}</span></div>
+        <NetworkGraph
+          v-if="focusedNetwork"
+          :network="focusedTfOverlayNetwork ?? focusedNetwork"
+          :layout="layout"
+          :size-basis="focusedSizeBasis"
+          :node-size-min="nodeSizeMin"
+          :node-size-max="nodeSizeMax"
+          :edge-low-color="edgeLowColor"
+          :edge-high-color="edgeHighColor"
+          :edge-width="edgeWidth"
+          :label-size="labelSize"
+          :label-mode="focusedLabelMode"
+          :gene-map="focusedGeneMap"
+          color-mode="module"
+          :node-low-color="nodeLowColor"
+          :node-high-color="nodeHighColor"
+          :hub-node-color="hubNodeColor"
+          :hub-border-color="hubBorderColor"
+          :node-border-color="nodeBorderColor"
+          :node-border-width="nodeBorderWidth"
+          :ring-top-n="ringTopN"
+          :ring-inner-n="ringInnerN"
+          :tf-border-color="tfBorderColor"
+          :tf-border-width="tfBorderWidth"
+          @select="onFocusedSelect"
+          @clear="focusedSelected = null"
+        />
+        <p v-if="focusedSelected" class="small text-muted mt-1">
+          <template v-if="focusedSelected.kind === 'node'">{{ focusedSelected.data.label || focusedSelected.data.id }} · {{ focusedSelected.data.moduleColor || '' }} · degree {{ focusedSelected.data.degree }} · TOM {{ Number(focusedSelected.data.tomStrength ?? 0).toFixed(2) }}</template>
+          <template v-else>{{ focusedSelected.data.source }} — {{ focusedSelected.data.target }} · weight {{ Number(focusedSelected.data.weight).toFixed(4) }}</template>
+          <button class="btn btn-link btn-sm p-0 ms-2" @click="focusedSelected = null">{{ text('清除', 'clear') }}</button>
+        </p>
+        <SimpleTable class="mt-3" :columns="[
+          { key: 'gene', label: text('基因', 'Gene') },
+          { key: 'module', label: text('模块', 'Module') },
+          { key: 'role', label: text('角色', 'Role') },
+          { key: 'degree', label: 'degree' },
+          { key: 'tom_strength', label: 'TOM strength' },
+        ]" :rows="focusedNodeRows" filename="focused_features_nodes" />
+        <details class="mt-2"><summary class="small">{{ text('边表', 'Edge table') }} ({{ focusedEdgeRows.length }})</summary>
+          <SimpleTable :columns="[{ key: 'source', label: text('基因 A', 'Gene A') }, { key: 'target', label: text('基因 B', 'Gene B') }, { key: 'weight', label: 'TOM weight' }]" :rows="focusedEdgeRows" filename="focused_features_edges" scroll-height="360px" />
+        </details>
+        <section class="mt-4">
+          <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+            <h6 class="mb-0">{{ text('基因集富集', 'Gene-set enrichment') }}</h6>
+            <div class="btn-group btn-group-sm">
+              <button class="btn" :class="focusedEnrichType === 'go' ? 'btn-primary' : 'btn-outline-primary'" @click="focusedEnrichType = 'go'">GO</button>
+              <button class="btn" :class="focusedEnrichType === 'kegg' ? 'btn-primary' : 'btn-outline-primary'" @click="focusedEnrichType = 'kegg'">KEGG</button>
+            </div>
+            <label class="small mb-0">FDR <input type="number" class="form-control form-control-sm" style="width:80px" v-model.number="enrichFdr" step="0.01" min="0.01" max="1" /></label>
+            <label class="small mb-0">top <input type="number" class="form-control form-control-sm" style="width:72px" v-model.number="enrichTop" min="0" max="1000" /></label>
+            <label class="small mb-0 d-flex align-items-center gap-1"><input type="checkbox" v-model="maxCountOn" class="form-check-input" />{{ text('去掉大条目', 'Drop broad terms') }}</label>
+            <button class="btn btn-sm btn-primary" :disabled="focusedEnrichLoading" @click="loadFocusedEnrich">{{ focusedEnrichLoading ? text('运行中…', 'Running…') : text('运行富集', 'Run') }}</button>
+            <div v-if="focusedEnrichType === 'go'" class="btn-group btn-group-sm">
+              <button class="btn" :class="focusedGoOntology === 'ALL' ? 'btn-primary' : 'btn-outline-primary'" @click="focusedGoOntology = 'ALL'">ALL</button>
+              <button class="btn" :class="focusedGoOntology === 'MF' ? 'btn-primary' : 'btn-outline-primary'" @click="focusedGoOntology = 'MF'">MF</button>
+              <button class="btn" :class="focusedGoOntology === 'BP' ? 'btn-primary' : 'btn-outline-primary'" @click="focusedGoOntology = 'BP'">BP</button>
+              <button class="btn" :class="focusedGoOntology === 'CC' ? 'btn-primary' : 'btn-outline-primary'" @click="focusedGoOntology = 'CC'">CC</button>
+            </div>
+          </div>
+          <template v-if="focusedFilteredEnrich.length">
+            <div class="row g-3">
+              <div class="col-lg-7"><ResizableChart :option="focusedEnrichOption" /></div>
+              <div class="col-lg-5"><SimpleTable :columns="[
+                { key: 'id', label: 'ID' },
+                { key: 'description', label: 'Description' },
+                { key: 'gene_ratio', label: 'GeneRatio' },
+                { key: 'bg_ratio', label: 'BgRatio' },
+                { key: 'p_adjust', label: 'p.adjust' },
+                { key: 'count', label: 'Count' },
+              ]" :rows="focusedEnrichRows" filename="focused_features_enrichment" scroll-height="460px" @row-click="onFocusedEnrichRowClick" /></div>
+            </div>
+          </template>
+          <p v-else-if="focusedEnrichLoaded" class="text-muted small">{{ text('无显著富集结果。', 'No significant enrichment.') }}</p>
+          <p v-else class="text-muted small">{{ text('点击运行，对匹配到的输入基因集做 GO / KEGG 富集。', 'Run GO / KEGG enrichment on the matched input gene set.') }}</p>
+          <div v-if="selectedTerm" class="mt-3">
+            <h6 class="fw-semibold">{{ selectedTerm.source }} · {{ selectedTerm.termId }} · {{ selectedTerm.description }} · {{ selectedTerm.genes.length }} {{ text('个基因', 'genes') }}</h6>
+            <SimpleTable :columns="[
+              { key: 'gene', label: text('基因', 'Gene') },
+              { key: 'symbol', label: text('符号', 'Symbol') },
+              { key: 'gene_name', label: text('基因名', 'Gene name') },
+              { key: 'mean', label: text('平均表达', 'Mean expr') },
+            ]" :rows="termGeneRows" scroll-height="320px" :filename="selectedTerm.termId + '_genes'" />
+            <div v-if="termExprLoading" class="text-muted small my-2">{{ text('加载中…', 'Loading…') }}</div>
+            <ResizableChart v-else-if="termExpr" class="mt-3" :option="termHeatOption" />
+          </div>
+        </section>
+      </template>
+      <p v-else class="text-muted">{{ text('在左侧输入基因 ID 并点击“构建聚焦网络”。', 'Enter gene IDs on the left and click Build focused network.') }}</p>
     </template>
 
     <template v-else>

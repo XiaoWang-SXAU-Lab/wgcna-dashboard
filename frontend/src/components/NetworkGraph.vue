@@ -14,6 +14,7 @@ import cytoscape from 'cytoscape'
 import fcose from 'cytoscape-fcose'
 import type { NetworkResult, NetNode } from '../api/client'
 import { mixHex } from '../utils/colors'
+import { CONFIDENCE_COLORS, confidenceColor, normalizeConfidence } from '../utils/regulatoryGraph'
 import { locale } from '../utils/i18n'
 
 cytoscape.use(fcose)
@@ -47,6 +48,9 @@ const props = defineProps<{
   nodeBorderWidth: number
   ringTopN?: number
   ringInnerN?: number
+  // Optional hub TF-target overlay styling (only active when nodes carry is_tf / edges carry kind=tf_target).
+  tfBorderColor?: string
+  tfBorderWidth?: number
 }>()
 
 const emit = defineEmits<{
@@ -65,6 +69,19 @@ const isGradient = computed(() => ['kme', 'gs', 'degree', 'tomStrength', 'kwithi
 const colorLabel = computed(() => ({ kme: 'kME', gs: 'GS', degree: 'degree', tomStrength: 'TOM strength', kwithin: 'kWithin', hub: 'hub', module: 'module' } as Record<string, string>)[props.colorMode])
 const sizeLabel = computed(() => ({ degree: 'degree', kme: 'kME', gs: 'GS', tomStrength: 'TOM strength', kwithin: 'kWithin', fixed: 'fixed' } as Record<string, string>)[props.sizeBasis])
 const edgeMetricLabel = computed(() => props.edgeColorBy === 'stability' ? 'stability' : 'weight')
+const hasTFNodes = computed(() => props.network.nodes.some((n) => n.is_tf))
+const hasTFEdges = computed(() => props.network.edges.some((e) => e.kind === 'tf_target'))
+const EVIDENCE_TYPE_COLORS: Record<string, string> = { FunTFBS: '#009E73', motif_CE: '#E69F00', motif: '#CC79A7' }
+function evidenceTypeColor(value: unknown): string { return EVIDENCE_TYPE_COLORS[String(value || '')] || '#6c757d' }
+const tfEdgeLegendItems = computed(() => {
+  const edges = props.network.edges.filter((e) => e.kind === 'tf_target')
+  const evidence = [...new Set(edges.map((e) => e.evidence_type || '').filter(Boolean))]
+  if (evidence.length) {
+    const order = ['FunTFBS', 'motif_CE', 'motif']
+    return evidence.sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((label) => ({ label, color: evidenceTypeColor(label) }))
+  }
+  return Object.entries(CONFIDENCE_COLORS).map(([label, color]) => ({ label, color }))
+})
 
 // degree = the degree in the *currently displayed* graph. In Hub-centric mode
 // this makes hubs clearly larger (many neighbours) and non-hubs smaller; in
@@ -158,12 +175,35 @@ function buildElements() {
         kwithin: n.module_kwithin,
         isHub: n.is_seed,
         isHubSci: n.is_hub,
+        isTF: !!n.is_tf,
+        isFocused: !!n.is_focused,
+        tfFamily: n.tf_family || '',
+        tfInNetwork: !!n.tf_in_network,
+        tfInModule: !!n.tf_in_module,
+        moduleColor: n.color,
         fill: fillFor(n, cmin, cmax),
       },
     })),
-    ...edges.map((e) => ({
-      data: { id: `${e.source}::${e.target}`, source: e.source, target: e.target, weight: e.weight, stability: e.stability ?? 0, hasStability: e.stability != null },
-    })),
+    ...edges.map((e) => {
+      const kind = e.kind || 'coexpression'
+      return {
+        data: {
+          id: (kind === 'tf_target' ? 'tf:' : 'co:') + e.source + '::' + e.target,
+          source: e.source,
+          target: e.target,
+          weight: e.weight,
+          stability: e.stability ?? 0,
+          hasStability: e.stability != null,
+          kind,
+          confidence: e.confidence_label || '',
+          evidenceType: e.evidence_type || '',
+          statWeight: e.stat_weight ?? 0,
+          motifId: e.motif_id || '',
+          motifName: e.motif_name || '',
+          nSites: e.n_sites ?? 0,
+        },
+      }
+    }),
   ]
 }
 
@@ -180,6 +220,12 @@ function applyVisuals() {
     el.data('fill', fillFor(n, cmin, cmax))
     el.data('isHub', n.is_seed)
     el.data('isHubSci', n.is_hub)
+    el.data('isTF', !!n.is_tf)
+    el.data('isFocused', !!n.is_focused)
+    el.data('tfFamily', n.tf_family || '')
+    el.data('tfInNetwork', !!n.tf_in_network)
+    el.data('tfInModule', !!n.tf_in_module)
+    el.data('moduleColor', n.color)
   }
   cy.style(buildStyle())
 }
@@ -218,8 +264,8 @@ function buildStyle(): any[] {
       selector: 'node',
       style: {
         'background-color': 'data(fill)',
-        'border-color': (el: any) => (el.data('isHub') ? props.hubBorderColor : props.nodeBorderColor),
-        'border-width': props.nodeBorderWidth,
+        'border-color': (el: any) => (el.data('isTF') ? (props.tfBorderColor || '#7c3aed') : el.data('isHub') ? props.hubBorderColor : props.nodeBorderColor),
+        'border-width': (el: any) => (el.data('isTF') ? (props.tfBorderWidth ?? 4) : props.nodeBorderWidth),
         'width': 'data(size)',
         'height': 'data(size)',
         'label': (el: any) => (showLabel(el) ? el.data('label') : ''),
@@ -239,6 +285,18 @@ function buildStyle(): any[] {
         'width': edgeWidthStyle,
         'curve-style': 'bezier',
         'target-arrow-shape': 'none',
+      },
+    },
+    {
+      selector: 'edge[kind = "tf_target"]',
+      style: {
+        'line-color': (el: any) => el.data('evidenceType') ? evidenceTypeColor(el.data('evidenceType')) : confidenceColor(el.data('confidence')),
+        'line-opacity': 0.95,
+        'width': (el: any) => 1 + Math.min(4, Number(el.data('statWeight') || 0)),
+        'line-style': (el: any) => (el.data('evidenceType') ? 'solid' : (normalizeConfidence(el.data('confidence')) === 'low' ? 'dashed' : 'solid')),
+        'target-arrow-shape': 'triangle',
+        'target-arrow-color': (el: any) => (el.data('evidenceType') ? evidenceTypeColor(el.data('evidenceType')) : confidenceColor(el.data('confidence'))),
+        'arrow-scale': 0.7,
       },
     },
     {
@@ -420,14 +478,33 @@ onMounted(() => {
   render()
   cy.on('mouseover', 'node', (e: any) => {
     const d = e.target.data()
-    const rows = ['kME ' + d.kme.toFixed(3), 'GS ' + d.gs.toFixed(3), 'degree ' + (displayDegree.value.get(d.id) ?? d.degree)]
+    if (d.isFocused) {
+      const frows = ['degree ' + (displayDegree.value.get(d.id) ?? d.degree), 'TOM strength ' + Number(d.tomStrength ?? 0).toFixed(2), 'module ' + d.moduleColor]
+      const tfline = d.isTF ? '<div>TF · family ' + esc(d.tfFamily || 'n/a') + ' · upstream candidate</div>' : ''
+      showTooltip(e, '<div class="fw-semibold">' + esc(d.label) + '</div><div>' + frows.join(' · ') + '</div><div>focused seed ' + (d.isHub ? 'yes' : 'no') + '</div>' + tfline)
+      return
+    }
+    const rows = ['kME ' + Number(d.kme ?? 0).toFixed(3), 'GS ' + Number(d.gs ?? 0).toFixed(3), 'degree ' + (displayDegree.value.get(d.id) ?? d.degree)]
     if (d.tomStrength != null) rows.push('TOM strength ' + d.tomStrength.toFixed(2))
     if (d.kwithin != null) rows.push('kWithin ' + d.kwithin.toFixed(2))
+    if (d.isTF) {
+      const membership = d.tfInModule ? 'module member' : (d.tfInNetwork ? 'in network · other module' : 'upstream candidate · not in network')
+      rows.push('TF · family ' + (d.tfFamily || 'n/a') + ' · ' + membership)
+    }
     showTooltip(e, '<div class="fw-semibold">' + esc(d.label) + '</div><div>' + rows.join(' · ') + '</div><div>hub ' + (d.isHubSci ? 'yes' : 'no') + ' · seed ' + (d.isHub ? 'yes' : 'no') + '</div>')
   })
   cy.on('mouseout', 'node', hideTooltip)
   cy.on('mouseover', 'edge', (e: any) => {
     const d = e.target.data()
+    if (d.kind === 'tf_target') {
+      if (d.evidenceType) {
+        showTooltip(e, '<div>' + esc(d.source) + ' → ' + esc(d.target) + '</div><div>TF→target · evidence type ' + esc(d.evidenceType) + '</div>')
+        return
+      }
+      const conf = normalizeConfidence(d.confidence) || 'unknown'
+      showTooltip(e, '<div>' + esc(d.source) + ' → ' + esc(d.target) + '</div><div>TF→target · confidence ' + esc(conf) + ' · stat_weight ' + Number(d.statWeight ?? 0).toFixed(2) + '</div><div>' + (d.motifName ? esc(d.motifName) : esc(d.motifId || '')) + ' · n_sites ' + Number(d.nSites ?? 0) + '</div>')
+      return
+    }
     const stabLine = d.hasStability ? ' · stability ' + d.stability.toFixed(3) : ''
     showTooltip(e, '<div>' + esc(d.source) + ' ↔ ' + esc(d.target) + '</div><div>weight ' + d.weight.toFixed(3) + stabLine + '</div>')
   })
@@ -455,7 +532,7 @@ watch(() => props.network, () => {
 })
 
 // visual-only changes: restyle in place, keep node positions (e.g. after expand)
-watch(() => [props.sizeBasis, props.nodeSizeMin, props.nodeSizeMax, props.edgeLowColor, props.edgeHighColor, props.edgeWidth, props.edgeColorBy, props.labelSize, props.labelMode, props.geneMap, props.colorMode, props.nodeLowColor, props.nodeHighColor, props.hubNodeColor, props.hubBorderColor, props.nodeBorderColor, props.nodeBorderWidth], () => {
+watch(() => [props.sizeBasis, props.nodeSizeMin, props.nodeSizeMax, props.edgeLowColor, props.edgeHighColor, props.edgeWidth, props.edgeColorBy, props.labelSize, props.labelMode, props.geneMap, props.colorMode, props.nodeLowColor, props.nodeHighColor, props.hubNodeColor, props.hubBorderColor, props.nodeBorderColor, props.nodeBorderWidth, props.tfBorderColor, props.tfBorderWidth], () => {
   if (timer) clearTimeout(timer)
   timer = setTimeout(applyVisuals, 250)
 })
@@ -561,6 +638,19 @@ function contract() { radialScale(1 / 1.4) }
           <span class="text-muted text-nowrap">other</span>
         </span>
         <span v-else class="text-muted text-nowrap">module</span>
+      </div>
+
+      <div v-if="hasTFNodes" class="d-flex align-items-center gap-2 mb-1">
+        <span class="text-muted text-nowrap" style="width:42px">TF</span>
+        <span class="d-inline-block rounded-circle" :style="{ width: '12px', height: '12px', background: '#fff', border: '3px solid ' + (tfBorderColor || '#7c3aed') }"></span>
+        <span>TF node border</span>
+      </div>
+      <div v-if="hasTFEdges" class="d-flex align-items-center gap-2 mb-1 flex-wrap">
+        <span class="text-muted text-nowrap" style="width:42px">TF→T</span>
+        <span v-for="item in tfEdgeLegendItems" :key="item.label" class="d-inline-flex align-items-center gap-1">
+          <span class="d-inline-block" :style="{ width: '14px', height: '3px', background: item.color }"></span>{{ item.label }}
+        </span>
+        <span class="text-muted">width = stat_weight</span>
       </div>
 
       <div class="text-uppercase text-muted fw-semibold" style="font-size:10px">Edge</div>

@@ -1,3 +1,33 @@
+## 2026-12-17 Follow-up after user review：hub module mismatch / TF family / focused TF→target
+
+接续读 `docs/HANDOFF-2026-12-17-HUB-FOCUSED-FOLLOWUP.md`、`STATE.md` 顶部；证据 `runs/macos-arm64/hub-focused-features-2026-12-17/followup/`。
+
+用户反馈：换 module 仍 69 TF·88 edges；hover 没 TF family；TF 是否模块内；focused 不该有 trait，且缺 TF→target。修复：hubModuleMismatch 警示并隐藏 overlay（Run hub 后 greenyellow 94 TF·162 edges）；TF 范围（候选上游默认/网络内/仅本模块），hover 显示 family+成员关系（TF 是候选上游，cyan 0/69、blue 1/266 在 module）；focused tab 隐藏共享 Trait/Module 控件（focused 参数只有 genes/top_neighbors/weight_threshold/max_nodes，deps filter+network）；新增 `POST /api/projects/{id}/tf-target/genes` 和 focused TF overlay（33 节点 → 63 TF·82 边；输入基因 → 1 TF·1 边）。最终包 121157（DMG 659,902,607 B，sha256 `b3022b2…8ee2`）取代 113917。go/vue tests pass；console errors []。未 commit/push；原生窗口验收未做。
+
+## 2026-12-17 Intra-module TF→target overlay + Focused features
+
+先读同步盘 `docs/HANDOFF-2026-12-17-HUB-FOCUSED.md`、`STATE.md` 顶部与 `runs/macos-arm64/hub-focused-features-2026-12-17/`。
+
+本轮在 Intra-module hub 增加 TF–target overlay：有 tf_target prior 时按 hub.module 查询（default/extended），只画 target 在当前网络中的边，补 TF 节点；默认 Node color=hub（hub 红填充、其它浅蓝）；TF 节点紫 border；ReguTrace 边 confidence_label 色、PlantRegMap 边 evidence type 色（FunTFBS/motif_CE/motif），宽=stat_weight/统一。KEGG 后新增 **Focused features** tab：输入基因/基因集自动匹配（排除输入 warning）→ seed + top N TOM 邻居局部网络（跨模块 node fill=module 色）→ node/edge 表 + GO/KEGG gene-set enrichment（新 POST /api/projects/{id}/enrich/genes）。UI 简洁：新 HelpTip.vue 的 ? 图标点开图文说明（Data Import 的 TF–target prior 标签后也有）。
+
+PlantRegMap `module-prior` 现也返回 ≤50,000 条 evidence-level module edges 供 hub overlay（edges_truncated warning；之前的无 edges 表述已被此轮取代）。真实 QA：focused 33 nodes/298 edges（matched 2, excluded NOT_A_GENE warning, cross-module true, 4 modules），GO 22 / KEGG 2；cyan hub overlay default 69 TF/88 edges，PlantRegMap 399 TF/1136 edges；console errors []。测试 regutrace 175 / worker 18 / go test+vet / vue-tsc+vite pass。最终 macOS 包 `rsWGCNA-20261217-121157`（DMG 659,902,607 B，sha256 `b3022b2…8ee2`）取代 110056。未 commit/push；原生窗口验收未做；focused_features 未进报告导出。
+
+## 2026-12-17 PlantRegMap TF-target 文件直接接入 Data Import
+
+先读同步盘 `docs/HANDOFF-2026-12-17-PLANTREGMAP-PRIOR.md`、`STATE.md` 顶部与 `runs/macos-arm64/plantregmap-prior-2026-12-17/`。
+
+本轮在同一工作树上加了 PlantRegMap external prior：regutrace 新 `import-plantregmap`（5 列无表头 regulation_merged 文件 → `plantregmap_pairs` + meta，schema_version regutrace-plantregmap-prior-v1）+ `module-prior` 新 `prior_layer: plantregmap`（以当前网络 universe 做 Fisher+BH，coverage；无 confidence/stat_weight（后续 hub overlay round 加 evidence-level edges）；--include-extended 拒绝；--require-relations 接受此标记 prior，legacy raw pairs 仍拒）。dashboard：Data Import 的 tf_target 上传 sniff 5 列 regulates 文件转 import-plantregmap（.txt/.txt.gz），contract 接受 plantregmap 层，Module Explorer 新 PLANTREGMAP banner/文案。
+
+真实 139 MB `regulation_merged_Bna.txt`：2,190,629 行 / 588 TF / 100,004 targets → import 5.31 s，DB 287,346,688 B，validate-db PASS；Bna-Test-prm blue（2,421 genes）prior plantregmap 588 rows，coverage 2,398/2,421 (99.05%)，default enriched 27 rows，console errors []。Rust 175 passed；Go tests+vet、vue-tsc/vite pass。最终 macOS 构建 `rsWGCNA-20261217-110056.app` / `rsWGCNA-0.6.0-20261217-110056.dmg`（sha256 `b1b97662…63cfc1`）。未 commit/push；原生窗口验收仍未做；PlantRegMap 数据仅本机。
+
+## 2026-12-17 家里 Mac 接手：macOS clean-pack 包 + codesign 后 tools manifest 修复
+
+先读同步盘 `docs/HANDOFF-2026-12-17-MAC-PACKAGE.md` / `STATE.md` 顶部、`runs/macos-arm64/regutrace-macos-pfam-package-2026-12-17/MANIFEST.md`。dashboard 已 ff-only 到 `a122967`、regutrace `explore/pfam-pack` 到 `205d65d`、worker `3c83553`；**未 commit/push/merge**。
+
+本轮 dashboard 工作树 6 文件未提交改动（4 个功能/文档文件 + 本 HANDOFF/DSH_PROMPT）：`scripts/build-macos-package.sh`（修旧 bug：codesign 改写 hmmsearch/blastp 导致 tools/manifest.json 哈希过期 → `checksum_mismatch` → reference-pack 被拒绝；现签名后重算、最终再校验 fail-closed，并写 signed-SHA256SUMS）、`BUILDING.md`，以及 `ModuleExplorerView.vue` / `DataImportView.vue` 去掉旧 Phase-1 pack 硬编码 260 / 237,311 等计数。
+
+最终 macOS 包：`~/Library/Caches/rsWGCNA-build/macos/package/rsWGCNA-20261217-102234.app` + `rsWGCNA-0.6.0-20261217-102234.dmg`（654,338,409 B，SHA-256 `d408042a…7604da`）。验收：headless health/info（tools ok）、bundled validate-db PASS、Playwright/Chrome 的 Module Explorer prior default/extended 页面验收（default 266 rows/5,634 edges、extended 369 rows/10,928 edges、coverage、警告、切回均对，console errors []）、go test ./internal/... + go vet exit 0。**未做**：原生 WKWebView 窗口验收（cua 授权超时）、安装器/签名/公证、完整 pipeline E2E、rice/cotton；QA module_trait 旧 error 未修。下一步：等用户授权 commit/push 这 4 文件，补原生窗口验收。
+
 > **2026-12-17 07:15 HKT push for office handoff**: the user authorized cloud push; `explore/project-copilot` is on `origin`; regutrace `explore/pfam-pack`, frozen `main`, and tag `regutrace-phase7-freeze` are pushed; worker already matched origin. “未 push” statements in the Phase 2/3 history below describe the state before this push.
 
 ## 2026-12-17 Phase 3/4 接续入口：license-clean pack 默认表 + Windows 便携构建

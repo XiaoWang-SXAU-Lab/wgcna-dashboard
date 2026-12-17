@@ -125,6 +125,13 @@ bash scripts/build-macos-package.sh "$APP_DIR"
 `build-info.json` 写入 `Contents/Resources`。DMG 中的 app 仍是 ad-hoc 签名，
 未做 Apple 公证。
 
+`build-macos-package.sh` 在 codesign 之后用签名后的文件字节重写
+`tools/manifest.json` 的工具 SHA-256（否则 macOS 的 `VerifyBundledTools` 会把
+hmmsearch/blastp 判为 `checksum_mismatch` 并拒绝 reference-pack 任务），然后重新校验；
+还会在 DMG 旁写 `rsWGCNA-<version>-<stamp>-signed-SHA256SUMS.txt`，记录最终签名后的
+可执行文件与工具哈希。`build-info.json` 的 `exe_sha256` 是首次封签后的值，由于该文件
+写入后需要再次封签，最终签名后的主程序 hash 以上述 SHA256SUMS 为准。
+
 **验证状态（2026-11-16）**：Windows 已完成干净安装和浏览器流程验收；macOS
 打包脚本已写好并通过 shell/Python 语法检查，但尚未在 Mac 实机运行、签名验证或
 安装 DMG。需要在 Mac 上执行上述三步并完成 `plant-pfam-jaspar-v1` pack 流程后才能标记通过。

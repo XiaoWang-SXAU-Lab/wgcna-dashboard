@@ -650,3 +650,74 @@ func TestDecodeRegutraceParamsDefaultsWindow(t *testing.T) {
 		t.Fatal("malformed params accepted")
 	}
 }
+
+func samplePlantRegMapPriorResponse() modulePriorResponse {
+	edges := []regulatoryEdge{{TFID: "TF1", TargetID: "G1", ConfidenceLabel: "high", StatWeight: 1}}
+	return modulePriorResponse{
+		Rows: []tfTargetUpstreamRow{{
+			TFID: "TF1", ModuleTargets: 2, BackgroundTargets: 4, NSites: 0,
+			EvidenceLevels: "FunTFBS,motif,motif_CE", ExpectedTargets: mpFloat(1.6),
+			FoldEnrichment: mpFloat(2.5), EnrichmentP: mpFloat(1e-6), FDR: mpFloat(2e-5),
+			TFInNetwork: true, SharedGroupTFs: 1,
+		}},
+		GeneCount: 4, RequestedGeneCount: 4, UniverseSize: 10, RequestedUniverseSize: 10, TestedTFs: 1,
+		EnrichmentAvailable: true,
+		Provenance:          map[string]string{"source": "PlantRegMap", "species": "Brassica napus"},
+		Warnings:            []string{"Exploratory one-sided Fisher test with BH."},
+		PriorLayer:          "plantregmap",
+		IncludeExtended:     false,
+		Layer: &modulePriorLayer{
+			Key: "plantregmap", TFCount: 4, PairCount: 11,
+			MethodVersion: "PlantRegMap regulation_merged (external source)",
+			RulesVersion:  "plantregmap-regulation-merged-v1",
+		},
+		LayerCounts:        map[string]modulePriorLayerCounts{"default": {TFCount: 266, PairCount: 242509}},
+		Excluded:           map[string]int{"broad": 103},
+		CatalogueAvailable: true,
+		CatalogueTFCount:   5510,
+		ModuleCoverage:     &modulePriorCoverage{ModuleGenes: 4, CoveredGenes: 4, Fraction: 1, ScannedModuleGenes: 4},
+		Edges:              &edges,
+	}
+}
+
+func TestModulePriorPlantRegMapLayer(t *testing.T) {
+	resp := samplePlantRegMapPriorResponse()
+	if err := applyModulePriorContract(&resp, modulePriorOptions{}, []string{"G1", "G2", "G3", "G4"}); err != nil {
+		t.Fatalf("valid PlantRegMap prior rejected: %v", err)
+	}
+	if resp.PriorLayer != "plantregmap" || resp.IncludeExtended {
+		t.Fatalf("layer = %q include_extended=%v", resp.PriorLayer, resp.IncludeExtended)
+	}
+	if resp.Layer == nil || resp.Layer.Key != "plantregmap" || resp.Layer.TFCount != 4 {
+		t.Fatalf("layer summary = %+v", resp.Layer)
+	}
+	// An external prior may carry evidence-level edges for the hub overlay but
+	// must never claim final-layer catalogue/excluded/layer-count fields.
+	if resp.Edges == nil || len(*resp.Edges) != 1 || resp.EdgesTruncated || resp.LayerCounts != nil || resp.Excluded != nil {
+		t.Fatalf("final-layer metadata leaked into PlantRegMap response")
+	}
+	if resp.CatalogueAvailable || resp.CatalogueTFCount != 0 {
+		t.Fatalf("catalogue metadata leaked into PlantRegMap response")
+	}
+	if resp.ModuleCoverage == nil || resp.ModuleCoverage.CoveredGenes != 4 {
+		t.Fatalf("module coverage lost: %+v", resp.ModuleCoverage)
+	}
+	joined := strings.Join(resp.Warnings, "\n")
+	if !strings.Contains(joined, "PLANTREGMAP external prior") {
+		t.Fatalf("PlantRegMap warning missing: %s", joined)
+	}
+
+	// Extended is a ReguTrace final-relations layer feature only.
+	ext := samplePlantRegMapPriorResponse()
+	err := applyModulePriorContract(&ext, modulePriorOptions{IncludeExtended: true}, []string{"G1"})
+	if err == nil || !strings.Contains(err.Error(), "no extended layer") {
+		t.Fatalf("include_extended on PlantRegMap: %v", err)
+	}
+
+	// A PlantRegMap response without its layer summary is not accepted.
+	broken := samplePlantRegMapPriorResponse()
+	broken.Layer = nil
+	if err := applyModulePriorContract(&broken, modulePriorOptions{}, []string{"G1"}); err == nil {
+		t.Fatal("PlantRegMap response without layer summary accepted")
+	}
+}

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -56,13 +58,39 @@ func (h *ProjectHandler) importTFTarget(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	case strings.HasSuffix(lower, ".tsv") || strings.HasSuffix(lower, ".csv") ||
-		strings.HasSuffix(lower, ".tsv.gz") || strings.HasSuffix(lower, ".csv.gz"):
+		strings.HasSuffix(lower, ".txt") || strings.HasSuffix(lower, ".tsv.gz") ||
+		strings.HasSuffix(lower, ".csv.gz") || strings.HasSuffix(lower, ".txt.gz"):
 		if binErr != nil {
 			http.Error(w, "ReguTrace binary is not available; cannot convert the prior to SQLite", http.StatusServiceUnavailable)
 			return
 		}
+		isPlantRegMap, sniffErr := looksLikePlantRegMapFile(tmp)
+		if sniffErr != nil {
+			http.Error(w, "read TF-target prior: "+sniffErr.Error(), http.StatusBadRequest)
+			return
+		}
 		dbPath = tmp + ".db"
 		defer os.Remove(dbPath)
+		if isPlantRegMap {
+			cmd := exec.CommandContext(r.Context(), bin,
+				"import-plantregmap", "--input", tmp, "--out", dbPath)
+			subproc.HideWindow(cmd)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				_ = os.Remove(dbPath)
+				msg := strings.TrimSpace(string(out))
+				if msg == "" {
+					msg = err.Error()
+				}
+				http.Error(w, "import PlantRegMap prior: "+msg, http.StatusBadRequest)
+				return
+			}
+			break
+		}
+		if strings.HasSuffix(lower, ".txt") || strings.HasSuffix(lower, ".txt.gz") {
+			http.Error(w, "PlantRegMap .txt input must be the headerless regulation_merged file: 5 tab-separated columns (tf_id, regulates, target_id, species, evidence). Use .tsv/.csv for a ReguTrace evidence table, or .db/.sqlite for tf_target_relations.db.", http.StatusBadRequest)
+			return
+		}
 		cmd := exec.CommandContext(r.Context(), bin,
 			"convert", "--input", tmp, "--out", dbPath, "--format", "sqlite")
 		subproc.HideWindow(cmd)
@@ -77,7 +105,7 @@ func (h *ProjectHandler) importTFTarget(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	default:
-		http.Error(w, "TF-target prior must be .db/.sqlite, .tsv/.csv, or .tsv.gz/.csv.gz", http.StatusBadRequest)
+		http.Error(w, "TF-target prior must be .db/.sqlite, .tsv/.csv/.txt (optional .gz), or the ReguTrace final tf_target_relations.db", http.StatusBadRequest)
 		return
 	}
 
@@ -99,6 +127,48 @@ func (h *ProjectHandler) importTFTarget(w http.ResponseWriter, r *http.Request, 
 	}
 	s.validity = s.p.Validity(h.engine)
 	h.reply(w, s, http.StatusOK)
+}
+
+// looksLikePlantRegMapFile inspects the first non-empty line of a text upload.
+// A PlantRegMap regulation_merged_*.txt download is a headerless 5-column TSV
+// whose second column is the literal "regulates":
+//
+//	tf_id <TAB> regulates <TAB> target_id <TAB> species <TAB> evidence
+//
+// This lets Data Import accept the downloaded file directly without the user
+// first running ReguTrace. The file is parsed by the bundled regutrace binary.
+func looksLikePlantRegMapFile(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var reader io.Reader = f
+	if strings.HasSuffix(strings.ToLower(path), ".gz") {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return false, err
+		}
+		defer gz.Close()
+		reader = gz
+	}
+	br := bufio.NewReaderSize(reader, 1<<20)
+	for i := 0; i < 3; i++ {
+		line, err := br.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if strings.TrimSpace(line) == "" {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		return len(fields) == 5 && strings.EqualFold(strings.TrimSpace(fields[1]), "regulates"), nil
+	}
+	return false, nil
 }
 
 func receiveTFUpload(w http.ResponseWriter, r *http.Request) (string, string, error) {
@@ -126,7 +196,7 @@ func receiveTFUpload(w http.ResponseWriter, r *http.Request) (string, string, er
 		}
 		lower := strings.ToLower(filename)
 		suffix := ""
-		for _, candidate := range []string{".tsv.gz", ".csv.gz", ".tsv", ".csv", ".sqlite", ".db"} {
+		for _, candidate := range []string{".tsv.gz", ".csv.gz", ".txt.gz", ".tsv", ".csv", ".txt", ".sqlite", ".db"} {
 			if strings.HasSuffix(lower, candidate) {
 				suffix = candidate
 				break

@@ -76,6 +76,33 @@ for executable in \
 done
 codesign --force --deep -s - "$bundle"
 
+# codesign rewrites the signed Mach-O tool executables, so the SHA-256 values
+# recorded by the bundler no longer match the files on disk. The Go server
+# verifies these exact bytes (VerifyBundledTools) and refuses reference-pack
+# jobs on mismatch, so refresh the manifest hashes from the signed files.
+python3 - "$resources/tools" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+manifest_path = root / "manifest.json"
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+for name, entry in manifest.get("tools", {}).items():
+    path = root / entry["file"]
+    if not path.is_file():
+        raise SystemExit(f"signed tool missing: {path}")
+    entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+for rel, want in manifest.get("files", {}).items():
+    path = root / rel
+    if hashlib.sha256(path.read_bytes()).hexdigest() != want:
+        raise SystemExit(f"signed bundle file changed after manifest: {rel}")
+manifest_path.write_text(
+    json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+)
+PY
+
 python3 - "$bundle" "$app_dir" "$version" <<'PY'
 import datetime
 import hashlib
@@ -104,6 +131,7 @@ info = {
     "regutrace_sha256": sha(os.path.join(macos, "regutrace")),
     "tools_manifest_sha256": sha(os.path.join(resources, "tools", "manifest.json")),
     "third_party_notices_sha256": sha(os.path.join(resources, "THIRD_PARTY_NOTICES.md")),
+    "exe_sha256_stage": "after first bundle seal, before build-info.json was added; the final signed hash is in the package SHA256SUMS.txt",
 }
 with open(os.path.join(resources, "build-info.json"), "w", encoding="utf-8") as handle:
     json.dump(info, handle, indent=2)
@@ -114,12 +142,55 @@ PY
 # final app container is valid.
 codesign --force --deep -s - "$bundle"
 
+# The re-seal must not invalidate the manifest hashes refreshed above. Fail
+# loudly rather than ship a DMG whose bundled ReguTrace tools are rejected.
+python3 - "$bundle" "$output_dir" "$version" "$stamp" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+bundle = pathlib.Path(sys.argv[1])
+output_dir = pathlib.Path(sys.argv[2])
+version, stamp = sys.argv[3:5]
+root = bundle / "Contents" / "Resources" / "tools"
+manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+for name, entry in manifest.get("tools", {}).items():
+    path = root / entry["file"]
+    if hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+        raise SystemExit(f"signed tool hash does not match manifest: {name}")
+for rel, want in manifest.get("files", {}).items():
+    if hashlib.sha256((root / rel).read_bytes()).hexdigest() != want:
+        raise SystemExit(f"signed bundle file hash does not match manifest: {rel}")
+
+files = {
+    "Contents/MacOS/rsWGCNA": bundle / "Contents" / "MacOS" / "rsWGCNA",
+    "Contents/MacOS/rs-wgcna-worker": bundle / "Contents" / "MacOS" / "rs-wgcna-worker",
+    "Contents/MacOS/regutrace": bundle / "Contents" / "MacOS" / "regutrace",
+    "Contents/Resources/tools/hmmsearch": root / "hmmsearch",
+    "Contents/Resources/tools/blastp": root / "blastp",
+    "Contents/Resources/tools/manifest.json": root / "manifest.json",
+    "Contents/Resources/build-info.json": bundle / "Contents" / "Resources" / "build-info.json",
+}
+lines = [
+    hashlib.sha256(path.read_bytes()).hexdigest() + "  " + rel
+    for rel, path in files.items()
+]
+(output_dir / f"rsWGCNA-{version}-{stamp}-signed-SHA256SUMS.txt").write_text(
+    "\n".join(lines) + "\n", encoding="utf-8"
+)
+print("signed executable/tool hashes verified against tools/manifest.json")
+PY
+
 mkdir -p "$output_dir/stage-$stamp"
 cp -R "$bundle" "$output_dir/stage-$stamp/"
 ln -s /Applications "$output_dir/stage-$stamp/Applications"
 dmg="$output_dir/rsWGCNA-$version-$stamp.dmg"
 hdiutil create -volname rsWGCNA -srcfolder "$output_dir/stage-$stamp" -ov -format UDZO "$dmg" >/dev/null
 rm -rf "$output_dir/stage-$stamp"
+
+printf '%s  %s\n' "$(shasum -a 256 "$dmg" | awk '{print $1}')" "$(basename "$dmg")" \
+  >> "$output_dir/rsWGCNA-$version-$stamp-signed-SHA256SUMS.txt"
 
 echo "macOS app: $bundle"
 echo "macOS DMG: $dmg"

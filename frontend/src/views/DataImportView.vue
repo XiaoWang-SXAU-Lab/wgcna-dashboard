@@ -8,6 +8,7 @@ import { showNotice } from '../utils/notice'
 import SampleTreeChart, { type CategoryBand } from '../components/SampleTreeChart.vue'
 import SidebarDrawer from '../components/SidebarDrawer.vue'
 import PlotDownloadWidget from '../components/PlotDownloadWidget.vue'
+import HelpTip from '../components/HelpTip.vue'
 
 const store = useProjectStore()
 const text = (zh: string, en: string) => locale.value === 'zh' ? zh : en
@@ -48,11 +49,11 @@ const roles = computed(() => [
   ['annotation', text('基因注释', 'Gene annotation')],
   ['gene2go', 'Gene → GO'],
   ['gene2kegg', 'Gene → KEGG'],
-  ['tf_target', text('TF–target prior（ReguTrace，可选）', 'TF–target prior (ReguTrace, optional)')],
+  ['tf_target', text('TF–target prior（ReguTrace / PlantRegMap，可选）', 'TF–target prior (ReguTrace / PlantRegMap, optional)')],
 ])
 function acceptFor(role: string) {
   return role === 'tf_target'
-    ? '.db,.sqlite,.tsv,.csv,.tsv.gz,.csv.gz'
+    ? '.db,.sqlite,.tsv,.csv,.txt,.tsv.gz,.csv.gz,.txt.gz'
     : '.tsv,.txt,.csv,.xlsx,.xls'
 }
 const filter = computed(() => store.results.filter as FilterResult | undefined)
@@ -88,12 +89,12 @@ async function loadDemo() {
 }
 
 const UNSUPPORTED_EXT = ['.xlsx', '.xls', '.docx', '.doc', '.pdf', '.zip', '.rar', '.7z', '.png', '.jpg', '.jpeg', '.gif']
-function precheckUpload(file: File): string {
+function precheckUpload(file: File, role: string): string {
   const name = file.name.toLowerCase()
   if (file.size === 0) {
     return text(`文件「${file.name}」是空的，请选择正确的文件。`, `"${file.name}" is empty. Choose the correct file.`)
   }
-  if (name.endsWith('.gz')) {
+  if (name.endsWith('.gz') && role !== 'tf_target') {
     return text(`「${file.name}」是压缩文件，请先解压成 TSV/TXT 后再导入。`, `"${file.name}" is compressed. Decompress it to TSV/TXT before importing.`)
   }
   const ext = UNSUPPORTED_EXT.find(e => name.endsWith(e))
@@ -107,7 +108,7 @@ async function upload(role: string, event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (file) {
-    const problem = precheckUpload(file)
+    const problem = precheckUpload(file, role)
     if (problem) {
       showNotice(text('文件有问题', 'File problem'), problem)
     } else {
@@ -147,9 +148,25 @@ async function excludeSelected() {
         <div class="small text-muted mt-1">{{ text('甘蓝型油菜 Darmor 田间单株叶片表达与产量表型（PLoS Comput Biol 2023），导入表达矩阵、表型与注释。', 'Brassica napus cv. Darmor field leaf expression and yield phenotypes (PLoS Comput Biol 2023): imports expression, trait and annotation.') }}</div>
       </div>
       <fieldset :disabled="store.busy" class="vstack gap-3">
-        <label v-for="[role, label] in roles" :key="role" class="small">{{ label }} <i v-if="store.current.state.inputs[role]" class="bi bi-check-circle text-success"></i>
+        <label v-for="[role, label] in roles" :key="role" class="small">{{ label }} <HelpTip v-if="role === 'tf_target'" :label="text('TF–target prior 说明', 'TF–target prior help')">
+            <h6 class="mb-2">{{ text('TF–target prior：两种来源', 'TF–target prior: two sources') }}</h6>
+            <div class="tf-help-row">
+              <div class="tf-help-card"><div class="tf-help-name">ReguTrace</div><div class="tf-help-file">tf_target_relations.db</div><div class="tf-help-small">default ≤2% · extended ≤10%</div></div>
+              <div class="tf-help-arrow">→</div>
+              <div class="tf-help-card tf-help-target"><b>Module Explorer</b><div class="tf-help-small">candidate TF prior</div></div>
+            </div>
+            <div class="tf-help-row">
+              <div class="tf-help-card"><div class="tf-help-name">PlantRegMap</div><div class="tf-help-file">regulation_merged_*.txt / .txt.gz</div><div class="tf-help-small">tf_id · regulates · target_id · species · evidence</div></div>
+              <div class="tf-help-arrow">→</div>
+              <div class="tf-help-card tf-help-target"><b>plantregmap</b><div class="tf-help-small">external prior</div></div>
+            </div>
+            <ul class="small mb-0 mt-3 ps-3">
+              <li>{{ text('ReguTrace：导入 final tf_target_relations.db（默认读 default 表，可显式切 extended）。', 'ReguTrace: import the final tf_target_relations.db (reads the default table; extended is an explicit option).') }}</li>
+              <li>{{ text('PlantRegMap：直接导入下载的 5 列无表头文件。prior_layer=plantregmap，是外部预测 prior；没有 confidence_label / stat_weight / motif 阈值，富集按建网基因 universe 计算，不画 RegulatoryGraph。', 'PlantRegMap: import the downloaded 5-column headerless file directly. prior_layer=plantregmap is an external predicted prior; no confidence_label / stat_weight / motif thresholds; enrichment uses the network gene universe; no RegulatoryGraph.') }}</li>
+              <li>{{ text('旧 raw background*.db（raw pairs）与 legacy TSV/CSV 默认拒绝。导入不影响 WGCNA 步骤。', 'Legacy raw background*.db (raw pairs) and TSV/CSV are rejected by default. Importing does not invalidate WGCNA steps.') }}</li>
+            </ul>
+          </HelpTip> <i v-if="store.current.state.inputs[role]" class="bi bi-check-circle text-success"></i>
           <input type="file" :accept="acceptFor(role)" class="form-control form-control-sm mt-1" @change="upload(role, $event)" />
-          <span v-if="role === 'tf_target'" class="d-block text-muted mt-1">{{ text('可选；默认请导入 ReguTrace final tf_target_relations.db（默认读 tf_target_relations；可显式切 extended，读 tf_target_relations_extended；层计数以页面显示的实际计数为准，Phase 1 验收 DB 为 default 260 TF / 237,311 pairs、extended 365 TF / 447,311 pairs）。不要导入 raw background*.db：旧 raw pairs 库不再作为默认 prior，会被拒绝并提示改导 final DB。TSV/CSV 仅作旧 raw pairs legacy（默认同样拒绝）；导入不影响现有 WGCNA 步骤。', 'Optional; import the ReguTrace final tf_target_relations.db by default (reads tf_target_relations; explicit extended reads tf_target_relations_extended; layer counts are the actual ones shown in the UI — 260 TFs / 237,311 pairs default and 365 TFs / 447,311 pairs extended for the Phase 1 acceptance DB). Do NOT import a raw background*.db: legacy raw pairs are no longer accepted as the default prior and are rejected with a prompt to import the final DB. TSV/CSV remain legacy raw pairs (also rejected by default); importing does not invalidate existing WGCNA steps.') }}</span>
         </label>
         <label>{{ text('数据类型', 'Data type') }}
           <select v-model="store.draft.filter.data_type" class="form-select">
@@ -225,6 +242,14 @@ async function excludeSelected() {
 </template>
 
 <style scoped>
+
+.tf-help-row{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:stretch;margin:10px 0}
+.tf-help-card{border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc}
+.tf-help-target{display:flex;flex-direction:column;justify-content:center}
+.tf-help-name{font-weight:700;color:#0f172a}
+.tf-help-file{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:anywhere}
+.tf-help-small{font-size:11px;color:#64748b}
+.tf-help-arrow{display:flex;align-items:center;color:#0f766e;font-size:22px;font-weight:700}
 fieldset { border: 0; min-width: 0; padding: 0; }
 label { font-size: .875rem; }
 </style>
