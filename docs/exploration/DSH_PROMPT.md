@@ -1,3 +1,9 @@
+## 2026-12-17 Round 4 after user review：hub-related TF / Show all / border 1.5 / focused annotation
+
+接续读同步盘 `docs/HANDOFF-2026-12-17-HUB-RELATED-TF.md`、`STATE.md` 顶部；证据 `runs/macos-arm64/hub-focused-features-2026-12-17/round4/`。
+
+hub 默认只画 hub-related TFs（target 为 hub.hub_genes）；可勾 Show all TF relations（只标记可见网络 TF 节点，仅可见→可见 TF 边，不新增外部 TF）。TF 边框默认 1.5，TF→target 边不计入 degree（仅边框，不改 size）。新增 POST /api/projects/{id}/annotation/genes；focused label 用 gene symbol，hover 显示 annotation name/description。QA：cyan 16 TF·17（原 69·88）、cyan Show all 0；red default 119·211、red Show all 1 TF·4；focused CSLB03/VHA-A + V-type proton ATPase…；console []. dashboard a995999 已 push；release ...-2026-12-17-3，rsWGCNA.dmg sha256 `903d0536…9d4f`。
+
 ## 2026-12-17 Follow-up after user review：hub module mismatch / TF family / focused TF→target
 
 **同步（2026-12-17 15:00）**：已 commit+push dashboard `4e530e2` / regutrace `fa4bf53` / worker `4136720`（explore 分支，未 merge main）；发布 `releases/macos-arm64/v0.6.0-explore-4e530e2-4136720-fa4bf53-pfam-v1-2026-12-17/`。

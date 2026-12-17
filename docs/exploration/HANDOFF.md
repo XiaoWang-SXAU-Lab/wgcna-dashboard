@@ -1,3 +1,11 @@
+## 2026-12-17 Round 4 after user review：hub-related TF / Show all / TF border 1.5 / focused annotation
+
+- **接续入口**：同步盘 `docs/HANDOFF-2026-12-17-HUB-RELATED-TF.md`、`STATE.md` 顶部；证据 `runs/macos-arm64/hub-focused-features-2026-12-17/round4/`。
+- **改动（dashboard a995999，已 push；worker/regutrace 未改）**：hub overlay 默认只画 target 为 hub gene 的 TF→target 边（去掉 TF 范围 selector）；加 Show all TF relations（不新增外部 TF、只标记可见网络内 TF 节点、仅可见→可见 TF 边）；tfBorderWidth 默认 1.5，displayDegree 排除 tf_target 边（TF 仅边框，不改 size）；新增 POST /api/projects/{id}/annotation/genes，focused label 用 gene symbol，网络图 hover 显示 annotation name/description。
+- **验收**：cyan default 16 TF·17 edges，cyan Show all 0；red default 119 TF·211，red Show all 1 TF·4 edges（nodes 146 不变）；TF border 1.5px；focused labels CSLB03/VHA-A/…，hover description 正常；console errors []；go test+vet / vue-tsc / vite pass。
+- **包**：rsWGCNA.dmg 644,340,252 B，sha256 `903d0536…9d4f`；release `...-2026-12-17-3`（-2 被取代）；codesign/hdiutil/health OK。
+- **未做**：原生 WKWebView 手工验收 / 干净环境 / 包内 R 绘图未做。
+
 ## 2026-12-17 Follow-up after user review：hub module mismatch / TF family / focused TF→target
 
 **同步（2026-12-17 15:00）**：已 commit+push dashboard `4e530e2` / regutrace `fa4bf53` / worker `4136720`（explore 分支，未 merge main）；发布 `releases/macos-arm64/v0.6.0-explore-4e530e2-4136720-fa4bf53-pfam-v1-2026-12-17/`。
